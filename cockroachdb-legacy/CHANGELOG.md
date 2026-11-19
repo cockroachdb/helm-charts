@@ -2,6 +2,10 @@
 
 All notable changes to the CockroachDB Helm chart will be documented in this file.
 
+## [Unreleased]
+### Changed
+  - Updated the self-signer image to `1.14`.
+
 ## [23.0.3] 2026-12-03
 ### Changed
   - Updated the default CockroachDB image version from `v26.4.1` to `v26.4.2`.
