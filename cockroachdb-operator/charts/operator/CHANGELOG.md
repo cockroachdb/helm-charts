@@ -12,7 +12,7 @@ and shared Operator behavior when those categories apply. -->
 - Added `podAnnotations` and `podLabels` to add annotations and labels to the operator pods,
   for example `sidecar.istio.io/inject: "false"` to keep Istio from injecting a sidecar.
 - Added `get` and `patch` access to cert-manager `Certificate` resources for migration
-  ownership discovery and join-name updates. See the [migration RBAC prerequisites](../../../docs/migration/helm/controller_migration.md#prerequisites).
+  ownership discovery and join-name updates. See the [migration RBAC prerequisites](../../../docs/migration/helm/controller_migration.md#before-you-begin).
 
 #### Changed
 - Updated the default operator image and related init-container and certificate-reloader images
@@ -23,7 +23,7 @@ and shared Operator behavior when those categories apply. -->
 
 #### Added
 - Added the same migration certificate-discovery and update permissions to the bundle RBAC;
-  see the [migration RBAC prerequisites](../../../docs/migration/helm/controller_migration.md#prerequisites).
+  see the [migration RBAC prerequisites](../../../docs/migration/helm/controller_migration.md#before-you-begin).
 
 #### Changed
 - Updated the rendered operator bundle to use the `v1.2.0` operator and related images.

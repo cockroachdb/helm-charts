@@ -39,7 +39,11 @@ case "$tool" in
     esac ;;
   kubectl)
     case " $* " in *' get services '*) fixture services ;; *' delete service '*) : ;; *) exit 2 ;; esac ;;
-  openshift-install) [[ "${FAIL_INSTALL:-false}" != true ]] ;;
+  openshift-install)
+    echo "start $4" >> "$CLEANUP_FIXTURES/installer-events"
+    sleep "${FAKE_INSTALL_SLEEP:-0}"
+    echo "end $4" >> "$CLEANUP_FIXTURES/installer-events"
+    [[ "${FAIL_INSTALL:-false}" != true && ( -z "${FAIL_INSTALL_MATCH:-}" || "$4" != *"${FAIL_INSTALL_MATCH}"* ) ]] ;;
   gcloud)
     case "$1 $2" in
       'compute networks')
@@ -107,9 +111,12 @@ func newCleanupHarness(t *testing.T) *cleanupHarness {
 	t.Setenv("AZURE_DEBUG_DIR", filepath.Join(h.dir, "azure-debug"))
 	t.Setenv("OPENSHIFT_DEBUG_DIR", filepath.Join(h.dir, "openshift-debug"))
 	t.Setenv("OPENSHIFT_DEBUG_GCS_URI", "")
-	for _, name := range []string{"CLEANUP_DRY_RUN", "FAIL_API", "FAIL_DELETE", "FAIL_LIST", "FAIL_FAMILY", "FAIL_INSTALL", "FAIL_STORAGE_RM", "GCP_CLEANUP_OWNER_RUN_ID", "GCP_CLEANUP_EXPECTED_CLUSTERS_JSON", "GCP_CLEANUP_REUSE_CONTEXTS", "OPENSHIFT_CLEANUP_GCS_URI", "OPENSHIFT_INSTALL_DIRS", "OPENSHIFT_INSTALL_DIRS_ROOT", "GITHUB_EVENT_NAME", "CLEANUP_PROTECTED_RESOURCES"} {
+	for _, name := range []string{"CLEANUP_DRY_RUN", "FAIL_API", "FAIL_DELETE", "FAIL_LIST", "FAIL_FAMILY", "FAIL_INSTALL", "FAIL_STORAGE_RM", "GCP_CLEANUP_OWNER_RUN_ID", "GCP_CLEANUP_EXPECTED_CLUSTERS_JSON", "GCP_CLEANUP_REUSE_CONTEXTS", "OPENSHIFT_CLEANUP_GCS_URI", "OPENSHIFT_INSTALL_DIRS", "OPENSHIFT_INSTALL_DIRS_ROOT", "GITHUB_EVENT_NAME", "CLEANUP_PROTECTED_RESOURCES", "CLEANUP_JOB_TIMEOUT", "FAIL_INSTALL_MATCH", "FAKE_INSTALL_SLEEP"} {
 		t.Setenv(name, "")
 	}
+	// The fake CLIs share fixture files, so tests run jobs one at a time unless they
+	// opt in to concurrency.
+	t.Setenv("CLEANUP_PARALLELISM", "1")
 	for _, name := range []string{"gcloud", "az", "gh", "kubectl", "openshift-install"} {
 		require.NoError(t, os.WriteFile(filepath.Join(h.dir, name), []byte(cleanupFakeCLI), 0755))
 	}
@@ -297,6 +304,70 @@ func TestCloudOpenShiftCleanupReportsFailure(t *testing.T) {
 	out, err = h.run("openshift.sh", "recorded-installs")
 	require.NoError(t, err, out)
 	require.NoDirExists(t, dir)
+}
+
+func writeOpenShiftInstall(t *testing.T, root, infra string) string {
+	t.Helper()
+	dir := filepath.Join(root, infra)
+	require.NoError(t, os.Mkdir(dir, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "metadata.json"), []byte(`{"infraID":"`+infra+`"}`), 0600))
+	return dir
+}
+
+func TestCloudOpenShiftDestroysInstallsConcurrently(t *testing.T) {
+	h := newCleanupHarness(t)
+	root := t.TempDir()
+	t.Setenv("OPENSHIFT_INSTALL_DIRS_ROOT", root)
+	t.Setenv("CLEANUP_PARALLELISM", "3")
+	t.Setenv("FAKE_INSTALL_SLEEP", "1")
+	t.Setenv("FAIL_INSTALL_MATCH", "ocp-second-def")
+	first := writeOpenShiftInstall(t, root, "ocp-first-abc")
+	second := writeOpenShiftInstall(t, root, "ocp-second-def")
+	third := writeOpenShiftInstall(t, root, "ocp-third-ghi")
+
+	out, err := h.run("openshift.sh", "recorded-installs")
+	require.Error(t, err, out, "one failed destroy must fail the sweep")
+	events, err := os.ReadFile(filepath.Join(h.dir, "installer-events"))
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSpace(string(events)), "\n")
+	require.Len(t, lines, 6, string(events))
+	for _, line := range lines[:3] {
+		require.True(t, strings.HasPrefix(line, "start "), "all destroys should start before any finishes:\n%s", events)
+	}
+	// The failure does not stop or roll back the other destroys.
+	require.NoDirExists(t, first)
+	require.DirExists(t, second, "failed destroy keeps its installer state for the next sweep")
+	require.NoDirExists(t, third)
+	require.Contains(t, out, "DONE destroy ocp-first-abc")
+	require.Contains(t, out, "FAILED destroy ocp-second-def")
+	require.Contains(t, out, "DONE destroy ocp-third-ghi")
+}
+
+func TestCloudOpenShiftDestroyTimeoutKeepsState(t *testing.T) {
+	if _, err := exec.LookPath("timeout"); err != nil {
+		t.Skip("requires coreutils timeout")
+	}
+	h := newCleanupHarness(t)
+	root := t.TempDir()
+	t.Setenv("OPENSHIFT_INSTALL_DIRS_ROOT", root)
+	t.Setenv("CLEANUP_JOB_TIMEOUT", "1s")
+	t.Setenv("FAKE_INSTALL_SLEEP", "10")
+	dir := writeOpenShiftInstall(t, root, "ocp-slow-abc")
+
+	start := time.Now()
+	out, err := h.run("openshift.sh", "recorded-installs")
+	require.Error(t, err, out)
+	require.Less(t, time.Since(start), 8*time.Second, "a hung destroy must be cut off")
+	require.DirExists(t, dir)
+	require.Contains(t, out, "Cluster deletion failed; retaining installer state")
+}
+
+func TestCloudRejectsInvalidParallelism(t *testing.T) {
+	h := newCleanupHarness(t)
+	t.Setenv("CLEANUP_PARALLELISM", "0")
+	out, err := h.run("openshift.sh", "recorded-installs")
+	require.Error(t, err, out)
+	require.Contains(t, out, "CLEANUP_PARALLELISM must be a positive integer")
 }
 
 func TestCloudOpenShiftRetiresProvisioningState(t *testing.T) {

@@ -33,7 +33,11 @@ certificate:
   validForDays: ""
 # numReplicas specifies the number of replicas for the Operator.
 numReplicas: 3
-# cloudRegion specifies the cloud region for the Operator.
+# cloudRegion is a fallback region for this operator. The operator uses the
+# topology.kubernetes.io/region label on its own node and reads cloudRegion only when that
+# label is missing, for example on bare metal or k3d. The resolved region must match the
+# regions[].code entry this operator reconciles. Use the provider's format (us-east1 on GCP,
+# us-east-1 on AWS). The default is only a placeholder.
 cloudRegion: "us-east1"
 # Namespaces the operator should watch. Leave empty to watch all namespaces (default).
 # Accepts a single namespace or a comma-separated list, e.g. "prod-a,prod-b".

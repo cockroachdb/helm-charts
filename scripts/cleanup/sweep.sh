@@ -156,18 +156,25 @@ if [[ "${provider}" == "gcp" ]]; then
     printf '%s\n' "${uri}" >> "${work}/retire-state"
   done < <(find "${work}/installs" -mindepth 1 -maxdepth 1 -type d)
 fi
+cleanup_jobs_init "${work}/jobs"
+openshift_job=""
+if [[ "${provider}" == "gcp" ]]; then
+  # OpenShift installs and test VPCs never share resources, so destroy them concurrently.
+  # openshift.sh bounds each installer destroy itself.
+  cleanup_job_start --no-timeout "OpenShift installs" \
+    env OPENSHIFT_INSTALL_DIRS_ROOT="${work}/installs" bash "${script_dir}/openshift.sh" recorded-installs
+  openshift_job="${CLEANUP_JOB_LAST}"
+fi
 while IFS= read -r resource; do
   name="$(jq -r '.name' <<< "${resource}")"
   case "$(jq -r '.type' <<< "${resource}")" in
     resource-group)
-      bash "${script_dir}/azure.sh" resource-group "${name}" || status=1
+      cleanup_job_start "resource group ${name}" bash "${script_dir}/azure.sh" resource-group "${name}"
       ;;
     network)
-      GCP_CLEANUP_EXPECTED_CLUSTERS_JSON="$(jq -c '.clusters' <<< "${resource}")" \
-      bash "${script_dir}/gcp.sh" network "${name}" "$(jq -r '.id' <<< "${resource}")" || status=1
-      ;;
-    service-account)
-      bash "${script_dir}/openshift.sh" service-account "${name}" "$(jq -r '.id' <<< "${resource}")" "$(jq -r '.infra' <<< "${resource}")" || status=1
+      cleanup_job_start "network ${name}" \
+        env GCP_CLEANUP_EXPECTED_CLUSTERS_JSON="$(jq -c '.clusters' <<< "${resource}")" \
+        bash "${script_dir}/gcp.sh" network "${name}" "$(jq -r '.id' <<< "${resource}")"
       ;;
     observation)
       printf '%s\n' "${resource}" > "${work}/observation.json"
@@ -175,16 +182,19 @@ while IFS= read -r resource; do
       ;;
   esac
 done < "${work}/selected.jsonl"
+cleanup_jobs_wait || status=1
+if [[ -n "${openshift_job}" && "$(cleanup_job_exit "${openshift_job}")" == 0 && -f "${work}/retire-state" ]]; then
+  while IFS= read -r uri; do
+    cleanup_change gcloud storage rm "${uri}" || status=1
+  done < "${work}/retire-state"
+fi
+# An installer service account can only go once its OpenShift VMs are gone.
+while IFS= read -r resource; do
+  [[ "$(jq -r '.type' <<< "${resource}")" == "service-account" ]] || continue
+  bash "${script_dir}/openshift.sh" service-account "$(jq -r '.name' <<< "${resource}")" \
+    "$(jq -r '.id' <<< "${resource}")" "$(jq -r '.infra' <<< "${resource}")" || status=1
+done < "${work}/selected.jsonl"
 if [[ "${provider}" == "gcp" ]]; then
-  if OPENSHIFT_INSTALL_DIRS_ROOT="${work}/installs" bash "${script_dir}/openshift.sh" recorded-installs; then
-    if [[ -f "${work}/retire-state" ]]; then
-      while IFS= read -r uri; do
-        cleanup_change gcloud storage rm "${uri}" || status=1
-      done < "${work}/retire-state"
-    fi
-  else
-    status=1
-  fi
   # Re-discover after cluster deletion, when persistent disks become unattached.
   if repository_quiet; then
     bash "${script_dir}/gcp.sh" leftovers "${cutoff}" || status=1
