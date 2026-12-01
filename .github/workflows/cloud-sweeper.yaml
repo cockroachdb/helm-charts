@@ -23,11 +23,15 @@ concurrency:
 jobs:
   gcp:
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    # Independent deletes run concurrently. Each one is bounded by CLEANUP_JOB_TIMEOUT,
+    # and anything unfinished is retried by the next scheduled sweep.
+    timeout-minutes: 150
     env:
       GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
       GH_TOKEN: ${{ github.token }}
       CLEANUP_PROTECTED_RESOURCES: ${{ vars.CLEANUP_PROTECTED_RESOURCES }}
+      CLEANUP_PARALLELISM: "4"
+      CLEANUP_JOB_TIMEOUT: 75m
     steps:
       - uses: actions/checkout@v4
       - uses: google-github-actions/auth@v2
@@ -60,11 +64,13 @@ jobs:
 
   azure:
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 150
     env:
       AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       GH_TOKEN: ${{ github.token }}
       CLEANUP_PROTECTED_RESOURCES: ${{ vars.CLEANUP_PROTECTED_RESOURCES }}
+      CLEANUP_PARALLELISM: "4"
+      CLEANUP_JOB_TIMEOUT: 75m
     steps:
       - uses: actions/checkout@v4
       - uses: azure/login@v2

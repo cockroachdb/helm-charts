@@ -54,7 +54,7 @@ destroy_install() {
     [[ "${infra}" =~ ^ocp-[a-z0-9-]+$ && "${OPENSHIFT_CLEANUP_GCS_URI}" =~ ^gs://[a-z0-9._-]+/cleanup$ ]] || return 1
     state_uri="${OPENSHIFT_CLEANUP_GCS_URI}/${infra}"
   fi
-  if ! cleanup_change openshift-install destroy cluster --dir "${dir}" --log-level info; then
+  if ! CLEANUP_CHANGE_TIMEOUT="${CLEANUP_JOB_TIMEOUT}" cleanup_change openshift-install destroy cluster --dir "${dir}" --log-level info; then
     echo "Cluster deletion failed; retaining installer state at ${dir}" >&2
     return 1
   fi
@@ -120,5 +120,13 @@ while IFS= read -r resource; do
     delete_if_exists compute firewall-rules delete "${name}" --project="${project_id}" --quiet || status=1
   fi
 done < <(jq -c '.[]' <<< "${plan}")
-for dir in "${dirs[@]}"; do destroy_install "${dir}" || status=1; done
+# Each install has its own directory and infra ID, so destroys run concurrently.
+# Installer state stays in place until its destroy succeeds.
+jobs_dir="$(mktemp -d)"
+trap 'rm -rf "${jobs_dir}"' EXIT
+cleanup_jobs_init "${jobs_dir}"
+for dir in "${dirs[@]}"; do
+  cleanup_job_start --no-timeout "destroy $(basename "${dir}")" destroy_install "${dir}"
+done
+cleanup_jobs_wait || status=1
 exit "${status}"

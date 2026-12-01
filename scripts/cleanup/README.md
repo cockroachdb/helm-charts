@@ -31,6 +31,13 @@ sweeper has to work out which leftover resources are safe to delete. Use
 or installer directory and do not apply the sweeper's age and completed-run
 checks themselves.
 
+The sweeper deletes independent resources concurrently: test VPCs with their GKE
+clusters, OpenShift installs and Azure resource groups. Each deletion is bounded by
+`CLEANUP_JOB_TIMEOUT`, and one failure never stops the others. Anything left
+unfinished keeps its recovery state and is retried by the next sweep. OpenShift
+service accounts are handled after the installs are destroyed, because an account
+cannot be deleted while its VMs still use it.
+
 GKE and OpenShift teardown call these helpers directly. Azure teardown starts
 resource-group deletion, while its CI cleanup step and the sweeper use `azure.sh`
 to delete recorded groups and wait for deletion to finish. Azure groups already
@@ -231,6 +238,8 @@ These are the settings used by the cleanup and diagnostic scripts:
 | `OPENSHIFT_CLEANUP_GCS_URI` | Where CI provisioning saves installer/ownership metadata and normal teardown removes it. CI uses the same `cleanup/` prefix. |
 | `CLEANUP_PROTECTED_RESOURCES` | Resource names or infra IDs to retain. Set the same repository variable for CI. |
 | `CLEANUP_DRY_RUN` | `true` previews script deletions and defaults to `false`. `--dry-run` sets this for the helpers too. Test teardown does not use this preview switch. |
+| `CLEANUP_PARALLELISM` | Maximum concurrent deletions per sweep stage. Defaults to `4`. Set `1` to run them one at a time. |
+| `CLEANUP_JOB_TIMEOUT` | Optional limit per deletion, such as `75m`, when coreutils `timeout` is available. CI sets `75m`. A deletion that times out is retried by the next sweep. |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Optional credentials-file path for Google clients/the installer when not using application-default login. Gcloud also needs its own authenticated account. |
 | `GOOGLE_CREDENTIALS` | The OpenShift test wrapper also accepts a credentials-file path here and passes it to the installer as `GOOGLE_APPLICATION_CREDENTIALS`. |
 | `USE_GKE_GCLOUD_AUTH_PLUGIN` | Set to `true` when using the GKE kubectl auth plugin, as CI does. |
