@@ -131,7 +131,9 @@ func testHelmAutoForwardMigration(t *testing.T) {
 	testHelmAutoForwardMigrationWithValues(t, nil, true)
 }
 
-func testHelmAutoForwardMigrationWithValues(t *testing.T, sourceValues map[string]string, adopt bool) {
+func testHelmAutoForwardMigrationWithValues(
+	t *testing.T, sourceValues map[string]string, adopt bool,
+) {
 	ns := "cockroach" + strings.ToLower(random.UniqueId())
 	kubectlOptions := migrationKubectlOptions(ns)
 
@@ -325,7 +327,9 @@ func testHelmAutoRollback(t *testing.T) {
 	testHelmAutoRollbackFromPhase(t, false, nil)
 }
 
-func testHelmAutoRollbackFromPhase(t *testing.T, finalization bool, sourceValues map[string]string) {
+func testHelmAutoRollbackFromPhase(
+	t *testing.T, finalization bool, sourceValues map[string]string,
+) {
 	ns := "cockroach" + strings.ToLower(random.UniqueId())
 	kubectlOptions := migrationKubectlOptions(ns)
 
@@ -932,7 +936,8 @@ func testHelmAutoCertManagerMigration(t *testing.T) {
 	requireMigrationCertManagerCertificates(t, kubectlOptions, stsName, originalCertificate, originalClientCertificate)
 	require.Equal(t, originalCA, migrationSecretFingerprint(t, k8s.GetSecret(t, kubectlOptions, caSecretName)),
 		"chart adoption and leaf reissuance must preserve the CA")
-	testutil.RequireClusterToBeReadyEventuallyTimeout(t, crdbCluster, 300*time.Second)
+	// The source StatefulSet is gone after handoff, so wait on the CockroachDB pods.
+	testutil.RequireCRDBClusterToBeReadyEventuallyTimeout(t, kubectlOptions, crdbCluster, 300*time.Second)
 	testutil.RequireCRDBToFunction(t, crdbCluster, true)
 	requirePublicServiceSQL(t, kubectlOptions, crdbCluster, publicService)
 }
@@ -1068,7 +1073,10 @@ func waitForClusterResourcesGoneE(t *testing.T, kubectlOptions *k8s.KubectlOptio
 // WAL failover and a logging config to maximize migration coverage.
 // Returns the StatefulSet name and a CockroachCluster descriptor.
 func installHelmSourceCluster(
-	t *testing.T, kubectlOptions *k8s.KubectlOptions, namespace string, overrides ...map[string]string,
+	t *testing.T,
+	kubectlOptions *k8s.KubectlOptions,
+	namespace string,
+	overrides ...map[string]string,
 ) (string, testutil.CockroachCluster) {
 	stsName := fmt.Sprintf("%s-cockroachdb", releaseName)
 	crdbCluster := testutil.CockroachCluster{
