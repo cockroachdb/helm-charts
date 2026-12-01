@@ -59,8 +59,8 @@ Before starting:
 - Resolve the full region topology and include the region this operator reconciles.
   For a single-region source, the region comes from the StatefulSet's
   `crdb.cockroachlabs.com/regionCode` annotation, then the source `--locality` region
-  tier, then the operator's `cloudRegion`. No annotation is needed when locality or
-  `cloudRegion` already resolves the correct region. For cloud deployments, also set
+  tier, then the operator's resolved region. No annotation is needed when locality or
+  the operator's region already resolves the correct region. For cloud deployments, also set
   the StatefulSet's `crdb.cockroachlabs.com/cloudProvider` annotation to your provider,
   such as `gcp`, `aws` or `azure`. Leave it unset for on-premises clusters.
   Multi-region sources require the full `crdb.cockroachlabs.com/migration-regions`
@@ -263,7 +263,11 @@ Topology is resolved from the existing cluster configuration, source locality, r
 annotations or the operator's resolved region. An empty, malformed or mismatched region
 blocks migration before a source pod is removed. Set the full `migration-regions` array
 for a multi-region Helm source. A single StatefulSet cannot describe the other regions.
-Confirm `cloudRegion` matches an entry in that topology. There is no hard-coded fallback.
+Confirm the operator's resolved region matches an entry in that topology. Migration never
+guesses a region. The operator takes its region from the `topology.kubernetes.io/region` label on its node and
+falls back to `cloudRegion` only when that label is missing, for example on bare metal. The
+chart's `cloudRegion` default (`us-east1`) is only a placeholder, so set it whenever your
+nodes lack the label.
 
 ## Step 3: Verify StatefulSet Is Stable
 
@@ -325,8 +329,10 @@ helm upgrade --install crdb-operator ./cockroachdb-operator/charts/operator \
   --set watchNamespaces=$NAMESPACE
 ```
 
-`cloudRegion` must match the region code that migration writes to `spec.regions`. It selects the
-region this operator instance reconciles and reports in `status.region`.
+The operator's resolved region must match the region code that migration writes to
+`spec.regions`. It comes from the node's `topology.kubernetes.io/region` label, or from
+`cloudRegion` when that label is missing, and selects the region this operator instance
+reconciles and reports in `status.region`.
 
 When migrating clusters across multiple namespaces, migrate one namespace at a time. Update
 `watchNamespaces` (or use a comma-separated list) to include additional namespaces only after

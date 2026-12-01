@@ -167,7 +167,11 @@ across Pod restarts. They are not automatically renewed. Replacing them requires
 the shared Secret and restarting all operator replicas so they load the replacement
 certificates; plan for a brief webhook interruption.
 
-For GitOps, use `selfSignedOperatorCerts: true` to avoid generating new certificates on each sync.
+With the default, each render creates a new CA and certificate, so every `helm upgrade` and
+GitOps sync replaces the Secret and GitOps tools show a permanent diff. The operator reloads
+the new certificates and updates its webhook CA bundles without a restart, but webhook calls
+can fail briefly while each replica picks up the new Secret. For GitOps, use
+`selfSignedOperatorCerts: true` so the certificates are created once and stay stable.
 
 Before switching this flag on an existing installation, delete the `cockroach-operator-certs`
 Secret and plan for a brief webhook interruption while it is recreated. Helm checks for an

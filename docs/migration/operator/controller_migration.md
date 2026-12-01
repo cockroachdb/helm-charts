@@ -251,7 +251,11 @@ Region annotations override the derived topology. For multiple regions, provide 
 `crdb.cockroachlabs.com/regions` JSON array. `regionCode` and `cloudProvider` override only
 the first entry. An empty or malformed region blocks migration. An empty `cloudProvider` is valid
 for an on-premises cluster. The resulting topology
-must include the operator's resolved region. There is no hard-coded fallback.
+must include the operator's resolved region. Migration never guesses a region.
+The operator takes its region from the `topology.kubernetes.io/region` label on its node and
+falls back to `cloudRegion` only when that label is missing, for example on bare metal. The
+chart's `cloudRegion` default (`us-east1`) is only a placeholder, so set it whenever your
+nodes lack the label.
 
 ## Step 5: Install CockroachDB Operator with Migration Enabled
 
@@ -292,8 +296,10 @@ helm upgrade --install crdb-operator ./cockroachdb-operator/charts/operator \
   --set watchNamespaces=$NAMESPACE
 ```
 
-`cloudRegion` must match the region code in the migrated `spec.regions`. The source annotations
-control the converted spec. `cloudRegion` tells this operator which region entry it reconciles.
+The operator's resolved region must match the region code in the migrated `spec.regions`. It
+comes from the node's `topology.kubernetes.io/region` label, or from `cloudRegion` when that
+label is missing. The source annotations control the converted spec, and the resolved region
+tells this operator which region entry it reconciles.
 
 > `migration.enabled=true` on the **operator chart** enables the migration controller and
 > registers the conversion webhook (translates between v1alpha1 and v1beta1).
