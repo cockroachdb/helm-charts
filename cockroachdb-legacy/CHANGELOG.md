@@ -6,6 +6,21 @@ All notable changes to the CockroachDB Helm chart will be documented in this fil
 ### Changed
   - Updated the default CockroachDB image version from `v26.4.1` to `v26.4.2`.
 
+### Fixed
+- Fixed permission drift between self-signer install and rotation jobs by sharing their RBAC
+  rules. The rotation CronJobs also render the same pod and container `securityContext` as the
+  install Job and require `tls.enabled` like it, so namespaces enforcing Pod Security Admission
+  `restricted` no longer reject them.
+- Removed the unused `delete` verb on ConfigMaps from the self-signer Roles. The self-signer
+  creates and updates the CA ConfigMap but never deletes it.
+
+### Upgrade notes
+- On OpenShift, if you granted a SecurityContextConstraint to the self-signer install
+  ServiceAccount so that it can run as user 1000, grant the same SCC to the rotation
+  ServiceAccount (`<release>-cockroachdb-rotate-self-signer`), or set
+  `tls.certs.selfSigner.securityContext.enabled=false`. The rotation CronJobs now set the same
+  `securityContext` as the install Job.
+
 ## [23.0.2] 2026-11-18
 ### Changed
   - Updated the default CockroachDB image version from `v26.4.0` to `v26.4.1`.
@@ -28,32 +43,14 @@ All notable changes to the CockroachDB Helm chart will be documented in this fil
   - Updated the default CockroachDB image version from `v26.3.3` to `v26.3.4`.
 
 ## [22.0.5] 2026-10-21
-### Changed
-  - Updated the default CockroachDB image version from `v26.3.2` to `v26.3.3`.
-
-## [Unreleased]
 ### Added
   - Added `tls.certs.certManagerIssuer.additionalDnsNames` and
     `tls.certs.certManagerIssuer.additionalIpAddresses` to append custom DNS names and
     IP addresses to the cert-manager issued node certificate SANs.
 
 ### Changed
-- Updated the self-signer image to `1.11` for operator-managed certificate rotation fixes.
-
-### Fixed
-- Fixed permission drift between self-signer install and rotation jobs by sharing their RBAC
-  rules. The rotation CronJobs also render the same pod and container `securityContext` as the
-  install Job and require `tls.enabled` like it, so namespaces enforcing Pod Security Admission
-  `restricted` no longer reject them.
-- Removed the unused `delete` verb on ConfigMaps from the self-signer Roles. The self-signer
-  creates and updates the CA ConfigMap but never deletes it.
-
-### Upgrade notes
-- On OpenShift, if you granted a SecurityContextConstraint to the self-signer install
-  ServiceAccount so that it can run as user 1000, grant the same SCC to the rotation
-  ServiceAccount (`<release>-cockroachdb-rotate-self-signer`), or set
-  `tls.certs.selfSigner.securityContext.enabled=false`. The rotation CronJobs now set the same
-  `securityContext` as the install Job.
+  - Updated the default CockroachDB image version from `v26.3.2` to `v26.3.3`.
+  - Updated the self-signer image to `1.11` for operator-managed certificate rotation fixes.
 
 ## [22.0.4] 2026-09-23
 ### Changed

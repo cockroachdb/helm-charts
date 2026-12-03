@@ -52,7 +52,9 @@ type CockroachCluster struct {
 }
 
 // RequireClusterToBeReadyEventuallyTimeout waits for all the CRDB pods to come into running state.
-func RequireClusterToBeReadyEventuallyTimeout(t *testing.T, crdbCluster CockroachCluster, timeout time.Duration) {
+func RequireClusterToBeReadyEventuallyTimeout(
+	t *testing.T, crdbCluster CockroachCluster, timeout time.Duration,
+) {
 	ctx := context.Background()
 	err := wait.PollUntilContextTimeout(ctx, 10*time.Second, timeout, true,
 		func(ctx context.Context) (bool, error) {
@@ -80,7 +82,9 @@ func RequireClusterToBeReadyEventuallyTimeout(t *testing.T, crdbCluster Cockroac
 }
 
 // RequireCRDBClusterToBeReadyEventuallyTimeout waits for all the CockroachDB pods to come into running state.
-func RequireCRDBClusterToBeReadyEventuallyTimeout(t *testing.T, opts *k8s.KubectlOptions, crdbCluster CockroachCluster, timeout time.Duration) {
+func RequireCRDBClusterToBeReadyEventuallyTimeout(
+	t *testing.T, opts *k8s.KubectlOptions, crdbCluster CockroachCluster, timeout time.Duration,
+) {
 	defer CaptureFailureArtifacts(t, opts)
 	ctx := context.Background()
 	err := wait.PollUntilContextTimeout(ctx, 10*time.Second, timeout, true,
@@ -111,7 +115,9 @@ func RequireCRDBClusterToBeReadyEventuallyTimeout(t *testing.T, opts *k8s.Kubect
 	require.NoError(t, err)
 }
 
-func ListPodsWithRetry(t *testing.T, opts *k8s.KubectlOptions, options metav1.ListOptions) []corev1.Pod {
+func ListPodsWithRetry(
+	t *testing.T, opts *k8s.KubectlOptions, options metav1.ListOptions,
+) []corev1.Pod {
 	t.Helper()
 
 	if !shouldRetryKubernetesContext(kubectlContext(opts)) {
@@ -131,7 +137,9 @@ func ListPodsWithRetry(t *testing.T, opts *k8s.KubectlOptions, options metav1.Li
 	return pods
 }
 
-func RequirePodToBeCreatedAndReady(t *testing.T, opts *k8s.KubectlOptions, podName string, timeout time.Duration) {
+func RequirePodToBeCreatedAndReady(
+	t *testing.T, opts *k8s.KubectlOptions, podName string, timeout time.Duration,
+) {
 	ctx := context.Background()
 	require.NoError(t, wait.PollUntilContextTimeout(ctx, 10*time.Second, timeout, true,
 		func(ctx context.Context) (done bool, err error) {
@@ -148,7 +156,9 @@ func RequirePodToBeCreatedAndReady(t *testing.T, opts *k8s.KubectlOptions, podNa
 	))
 }
 
-func RequireServiceEndpointsAvailable(t *testing.T, opts *k8s.KubectlOptions, serviceName string, timeout time.Duration) {
+func RequireServiceEndpointsAvailable(
+	t *testing.T, opts *k8s.KubectlOptions, serviceName string, timeout time.Duration,
+) {
 	clientset, err := k8s.GetKubernetesClientFromOptionsE(t, opts)
 	require.NoError(t, err)
 
@@ -217,7 +227,9 @@ func logPods(ctx context.Context, sts *appsv1.StatefulSet, cfg *rest.Config, t *
 	}
 }
 
-func fetchStatefulSet(k8sClient client.Client, name, namespace string) (*appsv1.StatefulSet, error) {
+func fetchStatefulSet(
+	k8sClient client.Client, name, namespace string,
+) (*appsv1.StatefulSet, error) {
 	ss := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: name,
@@ -235,8 +247,9 @@ func fetchStatefulSet(k8sClient client.Client, name, namespace string) (*appsv1.
 	return ss, nil
 }
 
+// statefulSetIsReady reports whether all desired replicas are ready.
 func statefulSetIsReady(ss *appsv1.StatefulSet) bool {
-	return ss.Status.ReadyReplicas == ss.Status.Replicas
+	return ss.Spec.Replicas != nil && *ss.Spec.Replicas > 0 && ss.Status.ReadyReplicas == *ss.Spec.Replicas
 }
 
 func getDBConn(t *testing.T, crdbCluster CockroachCluster, dbName string, podName string) *sql.DB {
@@ -285,7 +298,9 @@ func getDBConn(t *testing.T, crdbCluster CockroachCluster, dbName string, podNam
 }
 
 // RequireCRDBDatabaseToFunction creates a database, a table and insert two rows.
-func RequireCRDBDatabaseToFunction(t *testing.T, crdbCluster CockroachCluster, dbName string, podName string) {
+func RequireCRDBDatabaseToFunction(
+	t *testing.T, crdbCluster CockroachCluster, dbName string, podName string,
+) {
 	systemDB := getDBConn(t, crdbCluster, "system", podName)
 	if _, err := systemDB.Exec(fmt.Sprintf("CREATE DATABASE IF NOT EXISTS %s", dbName)); err != nil {
 		t.Fatal(err)
@@ -381,7 +396,9 @@ func RequireCRDBToFunction(t *testing.T, crdbCluster CockroachCluster, validateE
 	t.Log("finished testing database")
 }
 
-func RequireCRDBClusterToFunction(t *testing.T, crdbCluster CockroachCluster, rotate bool, podName string) {
+func RequireCRDBClusterToFunction(
+	t *testing.T, crdbCluster CockroachCluster, rotate bool, podName string,
+) {
 	db := getDBConn(t, crdbCluster, "system", podName)
 
 	if rotate {
@@ -506,7 +523,9 @@ func RequireCertificatesToBeValid(t *testing.T, crdbCluster CockroachCluster) {
 	t.Log("Certificates validated successfully")
 }
 
-func getSecretWithRetry(t *testing.T, kubectlOptions *k8s.KubectlOptions, secretName string) *corev1.Secret {
+func getSecretWithRetry(
+	t *testing.T, kubectlOptions *k8s.KubectlOptions, secretName string,
+) *corev1.Secret {
 	if !shouldRetryKubernetesContext(kubectlContext(kubectlOptions)) {
 		return k8s.GetSecret(t, kubectlOptions, secretName)
 	}
@@ -574,8 +593,12 @@ func PrintDebugLogs(t *testing.T, options *k8s.KubectlOptions) {
 }
 
 // RequireToRunRotateJob triggers the client/node or CA certificate rotation job based on next cron schedule.
-func RequireToRunRotateJob(t *testing.T, crdbCluster CockroachCluster, values map[string]string,
-	scheduleToTriggerRotation string, caRotate bool,
+func RequireToRunRotateJob(
+	t *testing.T,
+	crdbCluster CockroachCluster,
+	values map[string]string,
+	scheduleToTriggerRotation string,
+	caRotate bool,
 ) {
 	var args []string
 	var jobName string
@@ -666,7 +689,9 @@ func selfSignerImageName(values map[string]string) string {
 }
 
 // RequireCertRotateJobToBeCompleted waits for the certificate rotation job to complete.
-func RequireCertRotateJobToBeCompleted(t *testing.T, jobName string, crdbCluster CockroachCluster, timeout time.Duration) {
+func RequireCertRotateJobToBeCompleted(
+	t *testing.T, jobName string, crdbCluster CockroachCluster, timeout time.Duration,
+) {
 	ctx := context.Background()
 	err := wait.PollUntilContextTimeout(ctx, 10*time.Second, timeout, true,
 		func(ctx context.Context) (bool, error) {

@@ -1,16 +1,13 @@
 # CockroachDB Chart — CHANGELOG
 
 ## [26.4.3] — 2026-12-03
-### Changed
-- Updated the default CockroachDB image version from `v26.4.1` to `v26.4.2`.
-
-## [Unreleased]
 ### Fixed
 - Fixed permission drift between self-signer install and rotation jobs by sharing their RBAC
   rules. The rotation CronJobs also render the same pod and container `securityContext` as the
   install Job, so namespaces enforcing Pod Security Admission `restricted` no longer reject them.
 
 ### Changed
+- Updated the default CockroachDB image version from `v26.4.1` to `v26.4.2`.
 - Removed the unused `delete` verb on ConfigMaps from the self-signer Roles. The self-signer
   creates and updates the CA ConfigMap but never deletes it.
 
