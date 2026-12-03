@@ -9,22 +9,23 @@ import (
 	"time"
 
 	"github.com/cockroachdb/errors"
+	"github.com/cockroachdb/helm-charts/tests/e2e/calico"
+	"github.com/cockroachdb/helm-charts/tests/e2e/coredns"
+	"github.com/cockroachdb/helm-charts/tests/e2e/operator"
+	"github.com/cockroachdb/helm-charts/tests/e2e/operator/encryption"
+	"github.com/cockroachdb/helm-charts/tests/testutil"
 	"github.com/gruntwork-io/terratest/modules/k8s"
 	"github.com/gruntwork-io/terratest/modules/retry"
 	"github.com/gruntwork-io/terratest/modules/shell"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
-
-	"github.com/cockroachdb/helm-charts/tests/e2e/calico"
-	"github.com/cockroachdb/helm-charts/tests/e2e/coredns"
-	"github.com/cockroachdb/helm-charts/tests/e2e/operator"
-	"github.com/cockroachdb/helm-charts/tests/e2e/operator/encryption"
-	"github.com/cockroachdb/helm-charts/tests/testutil"
 )
 
 // LocalRegion implements CloudProvider for local Kubernetes providers (K3d and Kind)
@@ -93,8 +94,7 @@ func (r *LocalRegion) SetUpInfra(t *testing.T) {
 		})
 
 		for _, obj := range objects {
-			err = k8sClient.Create(context.Background(), obj)
-			require.NoError(t, err)
+			require.NoError(t, createCalicoObject(context.Background(), k8sClient, obj))
 		}
 
 		// MetalLB is only needed for Kind multi-cluster (provides LB IPs for cross-cluster CoreDNS).
@@ -241,7 +241,12 @@ func (r *LocalRegion) EncryptKey(plaintextKey []byte, clusterRegion string) (str
 	return "", fmt.Errorf("EncryptKey not supported for %s (file-based encryption / UNKNOWN_KEY_TYPE)", r.ProviderType)
 }
 
-func (r *LocalRegion) CreateKeySecret(kubectlOptions *k8s.KubectlOptions, secretName string, encryptedKeyData string, clusterRegion string) error {
+func (r *LocalRegion) CreateKeySecret(
+	kubectlOptions *k8s.KubectlOptions,
+	secretName string,
+	encryptedKeyData string,
+	clusterRegion string,
+) error {
 	return fmt.Errorf("CreateKeySecret not supported for %s (file-based encryption / UNKNOWN_KEY_TYPE)", r.ProviderType)
 }
 
@@ -260,7 +265,14 @@ func (r *LocalRegion) CanScale() bool {
 
 // setupNetworking ensures there is cross-cluster network connectivity and
 // service discovery.
-func (r *LocalRegion) setupNetworking(t *testing.T, ctx context.Context, region string, netConfig calico.K3dCalicoBGPPeeringOptions, options *k8s.KubectlOptions, clusterId int) error {
+func (r *LocalRegion) setupNetworking(
+	t *testing.T,
+	ctx context.Context,
+	region string,
+	netConfig calico.K3dCalicoBGPPeeringOptions,
+	options *k8s.KubectlOptions,
+	clusterId int,
+) error {
 	// Mark the control-plane/master nodes as our bgp edge. These nodes will act as our bgp
 	// peers.
 	clusterConfig := netConfig.ClusterConfig[region]
@@ -356,7 +368,9 @@ func (r *LocalRegion) createLocalCluster(t *testing.T, clusterName string, nodeC
 
 // installMetalLBWithDockerIPs installs MetalLB in a Kind cluster and configures it with
 // auto-detected Docker network IPs.
-func (r *LocalRegion) installMetalLBWithDockerIPs(t *testing.T, kubectlOptions *k8s.KubectlOptions, clusterIndex int) error {
+func (r *LocalRegion) installMetalLBWithDockerIPs(
+	t *testing.T, kubectlOptions *k8s.KubectlOptions, clusterIndex int,
+) error {
 	t.Logf("Installing MetalLB for cluster %s with Docker network IPs", kubectlOptions.ContextName)
 
 	// Create kubectl options for MetalLB namespace
@@ -462,4 +476,16 @@ spec:
 	t.Logf("Successfully installed and configured MetalLB for cluster %s", kubectlOptions.ContextName)
 	t.Logf("MetalLB installed with IP pool: %s", ipRange)
 	return nil
+}
+
+// createCalicoObject creates obj, retrying while the API server does not yet serve its kind.
+func createCalicoObject(ctx context.Context, c client.Client, obj calico.Object) error {
+	err := wait.PollUntilContextTimeout(ctx, 2*time.Second, 2*time.Minute, true, func(ctx context.Context) (bool, error) {
+		err := c.Create(ctx, obj)
+		if meta.IsNoMatchError(err) {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	return errors.Wrapf(err, "creating %T %s", obj, obj.GetName())
 }
