@@ -1,5 +1,9 @@
 # CockroachDB Chart — CHANGELOG
 
+## [26.4.3] — 2026-12-03
+### Changed
+- Updated the default CockroachDB image version from `v26.4.1` to `v26.4.2`.
+
 ## [Unreleased]
 ### Fixed
 - Fixed permission drift between self-signer install and rotation jobs by sharing their RBAC
