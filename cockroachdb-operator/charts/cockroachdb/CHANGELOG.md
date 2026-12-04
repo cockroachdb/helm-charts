@@ -1,5 +1,16 @@
 # CockroachDB Chart — CHANGELOG
 
+## [Unreleased]
+### Fixed
+
+#### Migration helper
+- Preserved existing DNS/IP SANs when `migrate-certs` regenerates the node certificate
+  with the join-service DNS names, and reissued the root client certificate alongside it.
+  `--client-duration` now defaults to `--node-duration`.
+
+### Changed
+- Updated the self-signer image to `1.14`.
+
 ## [26.4.3] — 2026-12-03
 ### Fixed
 - Fixed permission drift between self-signer install and rotation jobs by sharing their RBAC
