@@ -6,6 +6,12 @@ All notable changes to the CockroachDB Helm chart will be documented in this fil
 ### Changed
   - Updated the self-signer image to `1.14`.
 
+### Fixed
+- Rotation CronJobs now schedule in UTC (`spec.timeZone: "Etc/UTC"`) on Kubernetes 1.25 and
+  later, so certificates rotate on time when kube-controller-manager isn't on UTC. On such
+  clusters the rotation schedule shifts once to UTC. The self-signer `1.14` image also
+  calculates the next rotation run in UTC.
+
 ## [23.0.3] 2026-12-03
 ### Changed
   - Updated the default CockroachDB image version from `v26.4.1` to `v26.4.2`.
