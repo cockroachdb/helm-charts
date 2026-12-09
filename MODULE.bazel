@@ -1,5 +1,42 @@
-# Dependencies still live in WORKSPACE. With Bzlmod enabled (the default since
-# Bazel 7), WORKSPACE references to @platforms resolve to the platforms module,
-# not to the version rules_go declares, so it is pinned here. rules_go v0.65.0
-# needs platforms 1.1.0 for @platforms//cpu:loongarch64.
+bazel_dep(name = "gazelle", version = "0.54.0", repo_name = "bazel_gazelle")
 bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_go", version = "0.65.0", repo_name = "io_bazel_rules_go")
+
+go_sdk = use_extension("@io_bazel_rules_go//go:extensions.bzl", "go_sdk")
+go_sdk.download(version = "1.27.5")
+
+# The bump tool's dependencies, fetched from the cockroach-godeps mirror. These
+# are pinned here rather than read from go.mod, which also lists the test
+# dependencies.
+go_deps = use_extension("@bazel_gazelle//:extensions.bzl", "go_deps")
+go_deps.module(
+    path = "github.com/Masterminds/semver/v3",
+    sum = "h1:hLg3sBzpNErnxhQtUy/mmLR2I9foDujNK030IGemrRc=",
+    version = "v3.1.1",
+)
+go_deps.archive_override(
+    path = "github.com/Masterminds/semver/v3",
+    sha256 = "0a46c7403dfeda09b0821e851f8e1cec8f1ea4276281e42ea399da5bc5bf0704",
+    strip_prefix = "github.com/Masterminds/semver/v3@v3.1.1",
+    urls = [
+        "https://storage.googleapis.com/cockroach-godeps/gomod/github.com/Masterminds/semver/v3/com_github_masterminds_semver_v3-v3.1.1.zip",
+    ],
+)
+go_deps.module(
+    path = "gopkg.in/yaml.v3",
+    sum = "h1:h8qDotaEPuJATrMmW04NCwg7v22aHH28wwpauUhK9Oo=",
+    version = "v3.0.0-20210107192922-496545a6307b",
+)
+go_deps.archive_override(
+    path = "gopkg.in/yaml.v3",
+    sha256 = "5169b5625d3c351f13e8a4ec4802f709072701b441ed92181c6051ece53615a9",
+    strip_prefix = "gopkg.in/yaml.v3@v3.0.0-20210107192922-496545a6307b",
+    urls = [
+        "https://storage.googleapis.com/cockroach-godeps/gomod/gopkg.in/yaml.v3/in_gopkg_yaml_v3-v3.0.0-20210107192922-496545a6307b.zip",
+    ],
+)
+use_repo(
+    go_deps,
+    "com_github_masterminds_semver_v3",
+    "in_gopkg_yaml_v3",
+)
