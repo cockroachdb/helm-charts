@@ -1,4 +1,4 @@
-FROM golang:1.26.10 as base
+FROM golang:1.27.5 as base
 
 ARG TARGETPLATFORM
 ARG TARGETOS
