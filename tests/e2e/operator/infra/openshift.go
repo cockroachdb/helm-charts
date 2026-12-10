@@ -310,8 +310,14 @@ func destroyOpenShiftCluster(installDir string) error {
 }
 
 // CI must clean up even if a debugging branch enables the local preservation flag.
+// A manual workflow_dispatch run is the exception. There the flag comes from an
+// explicit input, the cleanup step uploads the cluster credentials, and the daily
+// sweeper removes the cluster once it is older than a day.
 func shouldPreserveOpenShift() bool {
-	return os.Getenv(githubActions) != "true" && parseBoolEnv(envOpenShiftSkipTeardown)
+	if !parseBoolEnv(envOpenShiftSkipTeardown) {
+		return false
+	}
+	return os.Getenv(githubActions) != "true" || os.Getenv("GITHUB_EVENT_NAME") == "workflow_dispatch"
 }
 
 func publishOpenShiftCleanupState(installDir string) error {
