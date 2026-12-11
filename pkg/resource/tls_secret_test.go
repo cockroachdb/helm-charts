@@ -20,6 +20,7 @@ import (
 	"context"
 	"testing"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -377,6 +378,86 @@ func TestIsRotationRequired(t *testing.T) {
 
 		})
 	}
+}
+
+// TestNextRotationRun verifies that the next rotation run is calculated in UTC, matching the
+// rotation CronJobs, which set spec.timeZone to "Etc/UTC". Previously the CronJobs were scheduled
+// in the kube-controller-manager's local time zone while the next run was calculated in UTC, so
+// certificates expiring before the real next run could be skipped and expire.
+func TestNextRotationRun(t *testing.T) {
+	tests := []struct {
+		name    string
+		cronStr string
+		// now is when the rotate job runs, in UTC.
+		now             time.Time
+		expectedNextRun time.Time
+		expiry          time.Time
+		expectRotation  bool
+	}{
+		{
+			// Production incident: minimumCertDuration 624h renders "0 0 */26 * *" (days 1 and
+			// 27) and a client cert valid until Feb 23 was not rotated by the Feb 1 run.
+			name:            "default schedule, cert expiring before next run",
+			cronStr:         "0 0 */26 * *",
+			now:             time.Date(2024, time.February, 1, 0, 0, 1, 0, time.UTC),
+			expectedNextRun: time.Date(2024, time.February, 27, 0, 0, 0, 0, time.UTC),
+			expiry:          time.Date(2024, time.February, 23, 23, 0, 2, 0, time.UTC),
+			expectRotation:  true,
+		},
+		{
+			name:            "default schedule, cert expiring after next run",
+			cronStr:         "0 0 */26 * *",
+			now:             time.Date(2024, time.February, 1, 0, 0, 1, 0, time.UTC),
+			expectedNextRun: time.Date(2024, time.February, 27, 0, 0, 0, 0, time.UTC),
+			expiry:          time.Date(2024, time.March, 10, 0, 0, 0, 0, time.UTC),
+			expectRotation:  false,
+		},
+		{
+			// minimumCertDuration 23h renders "0 */23 * * *" (00:00 and 23:00). With a controller
+			// at UTC+14, skipping one slot was not enough to catch a cert expiring at 05:00 UTC.
+			name:            "23h schedule, cert expiring before next run",
+			cronStr:         "0 */23 * * *",
+			now:             time.Date(2024, time.February, 1, 0, 0, 1, 0, time.UTC),
+			expectedNextRun: time.Date(2024, time.February, 1, 23, 0, 0, 0, time.UTC),
+			expiry:          time.Date(2024, time.February, 1, 5, 0, 0, 0, time.UTC),
+			expectRotation:  true,
+		},
+		{
+			name:            "23h schedule, cert expiring after next run",
+			cronStr:         "0 */23 * * *",
+			now:             time.Date(2024, time.February, 1, 0, 0, 1, 0, time.UTC),
+			expectedNextRun: time.Date(2024, time.February, 1, 23, 0, 0, 0, time.UTC),
+			expiry:          time.Date(2024, time.February, 2, 5, 0, 0, 0, time.UTC),
+			expectRotation:  false,
+		},
+	}
+
+	// The result must not depend on the time zone of the container running the rotate job.
+	containerLocations := []string{"UTC", "America/New_York", "Europe/Amsterdam", "Asia/Kolkata", "Pacific/Kiritimati"}
+
+	for _, tt := range tests {
+		for _, location := range containerLocations {
+			t.Run(tt.name+"/container in "+location, func(t *testing.T) {
+				loc, err := time.LoadLocation(location)
+				require.NoError(t, err)
+
+				nextRun, err := resource.NextRotationRun(tt.cronStr, tt.now.In(loc))
+				require.NoError(t, err)
+
+				assert.Equal(t, time.UTC, nextRun.Location())
+				assert.True(t, tt.expectedNextRun.Equal(nextRun),
+					"run at %s computed next run %s, expected %s",
+					tt.now.Format(time.RFC3339), nextRun.Format(time.RFC3339), tt.expectedNextRun.Format(time.RFC3339))
+				assert.Equal(t, tt.expectRotation, tt.expiry.Before(nextRun),
+					"cert expiring %s, next run %s", tt.expiry.Format(time.RFC3339), nextRun.Format(time.RFC3339))
+			})
+		}
+	}
+}
+
+func TestNextRotationRunInvalidCron(t *testing.T) {
+	_, err := resource.NextRotationRun("@invalid", time.Now())
+	assert.Error(t, err)
 }
 
 func secretObj(name, namespace string, data map[string][]byte, annotations map[string]string) *corev1.Secret {

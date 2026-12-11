@@ -3,13 +3,19 @@
 ## [Unreleased]
 ### Fixed
 
+#### Charts and certificate utility
+- Rotation CronJobs now schedule in UTC, so certificates rotate on time when
+  kube-controller-manager isn't on UTC. On such clusters the rotation schedule shifts once to UTC.
+
 #### Migration helper
 - Preserved existing DNS/IP SANs when `migrate-certs` regenerates the node certificate
   with the join-service DNS names, and reissued the root client certificate alongside it.
   `--client-duration` now defaults to `--node-duration`.
 
 ### Changed
-- Updated the self-signer image to `1.14`.
+- Updated the self-signer image to `1.15`. It includes the earlier self-signer changes (syncing
+  the CA ConfigMap during chart adoption and rejecting a supplied CA Secret missing `ca.crt` or
+  `ca.key`) and calculates the next rotation run in UTC.
 
 ## [26.4.3] — 2026-12-03
 ### Fixed
