@@ -4,7 +4,14 @@ All notable changes to the CockroachDB Helm chart will be documented in this fil
 
 ## [Unreleased]
 ### Changed
-  - Updated the self-signer image to `1.14`.
+  - Updated the self-signer image to `1.15`. It includes the earlier self-signer changes
+    (syncing the CA ConfigMap during chart adoption and rejecting a supplied CA Secret missing
+    `ca.crt` or `ca.key`) and calculates the next rotation run in UTC.
+
+### Fixed
+- Rotation CronJobs now schedule in UTC on Kubernetes 1.25 and later, so certificates rotate on
+  time when kube-controller-manager isn't on UTC. On such clusters the rotation schedule shifts
+  once to UTC.
 
 ## [23.0.3] 2026-12-03
 ### Changed

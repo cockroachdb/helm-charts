@@ -171,12 +171,10 @@ func (s *TLSSecret) IsRotationRequired(duration time.Duration, cronStr string) (
 		return true, "Failed to verify expiry date, rotating certificate"
 	}
 
-	cronSchedule, err := cron.ParseStandard(cronStr)
+	nextRun, err := NextRotationRun(cronStr, time.Now())
 	if err != nil {
 		return true, "Failed to verify expiry date due to invalid cron, rotating certificate"
 	}
-
-	nextRun := cronSchedule.Next(time.Now())
 
 	if expiryTime.Before(nextRun) {
 		return true, "Certificate about to expire, rotating certificate"
@@ -184,6 +182,21 @@ func (s *TLSSecret) IsRotationRequired(duration time.Duration, cronStr string) (
 
 	return false, ""
 
+}
+
+// NextRotationRun returns the time, in UTC, of the rotate job run that follows now.
+//
+// The rotation CronJobs set spec.timeZone to "Etc/UTC", so the schedule must be evaluated in UTC
+// as well. Converting now to UTC keeps the calculation independent of the time zone of the
+// container running this code; otherwise the computed run could differ from the real one by the
+// zone offset and a certificate expiring in between would not be rotated.
+func NextRotationRun(cronStr string, now time.Time) (time.Time, error) {
+	cronSchedule, err := cron.ParseStandard(cronStr)
+	if err != nil {
+		return time.Time{}, err
+	}
+
+	return cronSchedule.Next(now.UTC()), nil
 }
 
 // Ready checks if secret contains required data
