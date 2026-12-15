@@ -22,6 +22,7 @@ jobs:
       pull-requests: read
     outputs:
       certUtility: ${{ steps.filter.outputs.certUtility }}
+      goLintInputs: ${{ steps.filter.outputs.goLintInputs }}
     steps:
       - name: Checkout sources
         uses: actions/checkout@v4
@@ -42,6 +43,11 @@ jobs:
             - 'pkg/security/**'
             - 'pkg/utils/**'
             - 'cmd/self-signer/**'
+            goLintInputs:
+            - 'go.mod'
+            - 'go.sum'
+            - '.golangci.*'
+            - '.github/workflows/ci.yaml'
 
   detect-chart-version-change:
     name: is-chart-version-changed
@@ -123,7 +129,9 @@ jobs:
     name: 'Golint'
     runs-on: ubuntu-latest
     needs: detect-self-signer-change
-    if: (needs.detect-self-signer-change.outputs.certUtility == 'true')
+    if: >-
+      needs.detect-self-signer-change.outputs.certUtility == 'true' ||
+      needs.detect-self-signer-change.outputs.goLintInputs == 'true'
     steps:
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -139,7 +147,7 @@ jobs:
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.11.4
+          version: v2.16.0
           working-directory: .
           args: --timeout=5m
 
