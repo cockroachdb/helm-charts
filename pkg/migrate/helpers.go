@@ -1316,7 +1316,7 @@ func setIfNotEmpty(values map[string]interface{}, key string, value interface{})
 		if rv.Len() == 0 {
 			return
 		}
-	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Ptr:
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Pointer:
 		if rv.IsNil() {
 			return
 		}
