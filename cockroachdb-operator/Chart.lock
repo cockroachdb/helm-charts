@@ -4,6 +4,6 @@ dependencies:
   version: 1.2.0
 - name: cockroachdb-chart
   repository: file://charts/cockroachdb
-  version: 26.4.3
-digest: sha256:006ebe61d0c6f38062e1e7503101846f84ceec145bfee3f9e8e294ef4b36c838
-generated: "2026-12-03T01:26:29.881519515Z"
+  version: 26.4.4
+digest: sha256:c0cea07fa6f47c72932d46c35681a818e96cb7ad067774ec6d833a9b4c2beb60
+generated: "2026-12-16T16:41:41.930752018Z"
