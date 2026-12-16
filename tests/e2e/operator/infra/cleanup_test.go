@@ -44,8 +44,12 @@ func TestWaitForComputeOperationErrors(t *testing.T) {
 func TestOpenShiftPreservationOnlyOutsideCI(t *testing.T) {
 	t.Setenv(envOpenShiftSkipTeardown, "true")
 	t.Setenv(githubActions, "true")
+	t.Setenv("GITHUB_EVENT_NAME", "schedule")
 	require.False(t, shouldPreserveOpenShift())
+	t.Setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+	require.True(t, shouldPreserveOpenShift(), "a manual run keeps the cluster")
 	t.Setenv(githubActions, "")
+	t.Setenv("GITHUB_EVENT_NAME", "")
 	require.True(t, shouldPreserveOpenShift())
 	t.Setenv(envOpenShiftSkipTeardown, "false")
 	require.False(t, shouldPreserveOpenShift())
