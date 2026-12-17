@@ -8,12 +8,46 @@ import (
 
 	"github.com/gruntwork-io/terratest/modules/helm"
 	"github.com/gruntwork-io/terratest/modules/k8s"
+	certv1 "github.com/jetstack/cert-manager/pkg/apis/certmanager/v1"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 	"k8s.io/api/batch/v1beta1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 )
+
+func TestCertManagerNodeAndClientKeySize(t *testing.T) {
+	t.Parallel()
+	clusterChartPath, err := filepath.Abs("../../cockroachdb-operator/charts/cockroachdb")
+	require.NoError(t, err)
+	for _, chart := range []struct {
+		name   string
+		path   string
+		values map[string]string
+	}{
+		{name: "legacy", path: helmChartPath, values: map[string]string{
+			"tls.certs.certManager": "true", "tls.certs.selfSigner.enabled": "false",
+		}},
+		{name: "operator-managed", path: clusterChartPath, values: map[string]string{
+			"cockroachdb.tls.certManager.enabled":     "true",
+			"cockroachdb.tls.selfSigner.enabled":      "false",
+			"cockroachdb.tls.certManager.issuer.name": "issuer",
+		}},
+	} {
+		t.Run(chart.name, func(t *testing.T) {
+			options := &helm.Options{SetValues: chart.values}
+			for _, path := range []string{"templates/certificate.node.yaml", "templates/certificate.client.yaml"} {
+				output := helm.RenderTemplate(t, options, chart.path, releaseName, []string{path})
+				var certificate certv1.Certificate
+				helm.UnmarshalK8SYaml(t, output, &certificate)
+				require.NotNil(t, certificate.Spec.PrivateKey, path)
+				require.Equal(t, certv1.RSAKeyAlgorithm, certificate.Spec.PrivateKey.Algorithm, path)
+				require.Equal(t, 3072, certificate.Spec.PrivateKey.Size, path)
+				require.Equal(t, certv1.RotationPolicyAlways, certificate.Spec.PrivateKey.RotationPolicy, path)
+			}
+		})
+	}
+}
 
 func TestCockroachDBPublicServicePorts(t *testing.T) {
 	t.Parallel()

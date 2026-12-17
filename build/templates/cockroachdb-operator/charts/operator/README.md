@@ -5,7 +5,7 @@ This is a subchart for installing the CockroachDB operator.
 ## Prerequisites
 
 * Kubernetes 1.30 or higher; see the [Kubernetes compatibility matrix](../../README.md#kubernetes-compatibility) for tested versions.
-* Helm 3.0 or higher
+* Helm 3.5 or higher
 * Create a namespace to perform the operations against. In this case, we are using `cockroach-ns` namespace.
 * If you want to secure your cluster to use TLS certificates for all network communications, [Helm must be installed with RBAC privileges](https://helm.sh/docs/topics/rbac/) or else you will get an "attempt to grant extra privileges" error.
 

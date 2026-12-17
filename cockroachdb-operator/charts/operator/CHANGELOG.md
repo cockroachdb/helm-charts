@@ -3,6 +3,15 @@
 <!-- For new releases, separate Helm installations, Non-Helm installations,
 and shared Operator behavior when those categories apply. -->
 
+## [Unreleased]
+
+### Helm installations
+
+#### Changed
+- Helm now generates RSA-4096 keys for the operator webhook CA and serving certificate.
+  This requires Helm 3.5 or later. Upgrades replace the Helm-managed webhook Secret and the
+  operator reloads its serving certificate and webhook CA bundles.
+
 ## [1.2.0] — 2026-11-13
 
 ### Helm installations
