@@ -1,6 +1,10 @@
 package template
 
 import (
+	"crypto/rsa"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +19,36 @@ import (
 	schedulingv1 "k8s.io/api/scheduling/v1"
 	"k8s.io/apimachinery/pkg/util/yaml"
 )
+
+func TestHelmGeneratedOperatorWebhookCertificates(t *testing.T) {
+	t.Parallel()
+	options := &helm.Options{KubectlOptions: k8s.NewKubectlOptions("", "", namespaceName)}
+	output := helm.RenderTemplate(t, options, operatorChartPath, releaseName, []string{"templates/cockroachdb-operator-certs.yaml"}, "--is-upgrade")
+	var secret corev1.Secret
+	helm.UnmarshalK8SYaml(t, output, &secret)
+
+	caPEM := secret.Data["ca.crt"]
+	caBlock, _ := pem.Decode(caPEM)
+	require.NotNil(t, caBlock)
+	ca, err := x509.ParseCertificate(caBlock.Bytes)
+	require.NoError(t, err)
+	require.True(t, ca.IsCA)
+	pair, err := tls.X509KeyPair(secret.Data[corev1.TLSCertKey], secret.Data[corev1.TLSPrivateKeyKey])
+	require.NoError(t, err)
+	servingCert, err := x509.ParseCertificate(pair.Certificate[0])
+	require.NoError(t, err)
+	for _, cert := range []*x509.Certificate{ca, servingCert} {
+		key, ok := cert.PublicKey.(*rsa.PublicKey)
+		require.True(t, ok, "expected an RSA public key")
+		require.Equal(t, 4096, key.N.BitLen())
+	}
+	roots := x509.NewCertPool()
+	require.True(t, roots.AppendCertsFromPEM(caPEM))
+	for _, service := range []string{"cockroach-webhook-service", "cockroach-operator"} {
+		_, err := servingCert.Verify(x509.VerifyOptions{Roots: roots, DNSName: service + "." + namespaceName + ".svc"})
+		require.NoError(t, err)
+	}
+}
 
 var (
 	operatorChartPath string

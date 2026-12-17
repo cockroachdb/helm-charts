@@ -17,9 +17,13 @@
   `--client-duration` now defaults to `--node-duration`.
 
 ### Changed
-- Updated the self-signer image to `1.15`. It includes the earlier self-signer changes (syncing
+- Updated the self-signer image to `1.16`. It includes the earlier self-signer changes (syncing
   the CA ConfigMap during chart adoption and rejecting a supplied CA Secret missing `ca.crt` or
   `ca.key`) and calculates the next rotation run in UTC.
+- The self-signer now generates RSA-3072 keys for new CA, node, and client certificates. Upgrades
+  reuse existing valid certificates and keys until their usual rotation.
+- cert-manager node and root client certificates now use RSA-3072 with private key rotation enabled.
+  Upgrades can trigger reissuance of existing RSA-2048 certificates.
 
 ## [26.4.3] — 2026-12-03
 ### Fixed

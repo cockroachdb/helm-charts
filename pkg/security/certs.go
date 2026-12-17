@@ -73,6 +73,7 @@ const (
 
 	CERTS_DIR  string = "--certs-dir=%s"
 	CA_KEY     string = "--ca-key=%s"
+	KEY_SIZE   string = "--key-size=%d"
 	Life_Time  string = "--lifetime=%s"
 	OVER_WRITE string = "--overwrite"
 )
@@ -111,9 +112,10 @@ func createCACertAndKey(certsDir, caKeyPath string, caType PemUsage, keySize int
 
 	certsDirParam := fmt.Sprintf(CERTS_DIR, certsDir)
 	caKeyParam := fmt.Sprintf(CA_KEY, caKeyPath)
+	keySizeParam := fmt.Sprintf(KEY_SIZE, keySize)
 	lifetimeParam := fmt.Sprintf(Life_Time, lifetime.String())
 
-	args := []string{CREATE_CA, certsDirParam, caKeyParam, lifetimeParam}
+	args := []string{CREATE_CA, certsDirParam, caKeyParam, keySizeParam, lifetimeParam}
 
 	if overwrite {
 		args = append(args, OVER_WRITE)
@@ -138,8 +140,9 @@ func CreateNodePair(certsDir, caKeyPath string, keySize int, lifetime time.Durat
 
 	certsDirParam := fmt.Sprintf(CERTS_DIR, certsDir)
 	caKeyParam := fmt.Sprintf(CA_KEY, caKeyPath)
+	keySizeParam := fmt.Sprintf(KEY_SIZE, keySize)
 	lifetimeParam := fmt.Sprintf(Life_Time, lifetime.String())
-	args := append(hosts, certsDirParam, caKeyParam, lifetimeParam)
+	args := append(hosts, certsDirParam, caKeyParam, keySizeParam, lifetimeParam)
 	args = append([]string{CREATE_NODE}, args...)
 
 	// run the crdb binary to generate the node certificates
@@ -166,11 +169,12 @@ func CreateClientPair(certsDir, caKeyPath string, keySize int, lifetime time.Dur
 
 	certsDirParam := fmt.Sprintf(CERTS_DIR, certsDir)
 	caKeyParam := fmt.Sprintf(CA_KEY, caKeyPath)
+	keySizeParam := fmt.Sprintf(KEY_SIZE, keySize)
 	lifetimeParam := fmt.Sprintf(Life_Time, lifetime.String())
 
 	// TODO pks options do we need them?
 	// run the crdb binary to generate the node certificates
-	execCmd(CREATE_CLIENT, user.U, certsDirParam, caKeyParam, lifetimeParam)
+	execCmd(CREATE_CLIENT, user.U, certsDirParam, caKeyParam, keySizeParam, lifetimeParam)
 
 	return nil
 }

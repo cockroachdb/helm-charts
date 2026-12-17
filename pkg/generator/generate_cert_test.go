@@ -18,6 +18,7 @@ package generator
 
 import (
 	"context"
+	"crypto/rsa"
 	"crypto/x509"
 	"fmt"
 	"os"
@@ -132,7 +133,13 @@ func TestCertificateRotation(t *testing.T) {
 				require.NoError(t, gen.ClientCertConfig.SetConfig("672h", "48h"))
 				t.Setenv("USER_NAME", "")
 				require.NoError(t, os.Unsetenv("USER_NAME"))
-				require.NoError(t, gen.Do(ctx, namespace))
+				// Seed the secrets an existing cluster would have before upgrading.
+				func() {
+					originalKeySize := keySize
+					defer func() { keySize = originalKeySize }()
+					keySize = 2048
+					require.NoError(t, gen.Do(ctx, namespace))
+				}()
 
 				getSecret := func(name string) *corev1.Secret {
 					t.Helper()
@@ -143,6 +150,9 @@ func TestCertificateRotation(t *testing.T) {
 				oldCA := getSecret(gen.getCASecretName())
 				oldNode := getSecret(gen.getNodeSecretName())
 				oldClient := getSecret(gen.getClientSecretName())
+				requireRSAKeyBits(t, oldCA.Data[resource.CaCert], 2048)
+				requireRSAKeyBits(t, oldNode.Data[corev1.TLSCertKey], 2048)
+				requireRSAKeyBits(t, oldClient.Data[corev1.TLSCertKey], 2048)
 
 				// With rotation enabled but not yet due, ready secrets are kept.
 				// Nothing is regenerated, so the legacy path never reaches the
@@ -151,8 +161,9 @@ func TestCertificateRotation(t *testing.T) {
 				gen.RotateClientCert = true
 				gen.NodeAndClientCronSchedule = "0 0 * * *"
 				require.NoError(t, gen.Do(ctx, namespace))
-				require.Equal(t, oldNode.Data[corev1.TLSCertKey], getSecret(gen.getNodeSecretName()).Data[corev1.TLSCertKey])
-				require.Equal(t, oldClient.Data[corev1.TLSCertKey], getSecret(gen.getClientSecretName()).Data[corev1.TLSCertKey])
+				require.Equal(t, oldCA.Data, getSecret(gen.getCASecretName()).Data)
+				require.Equal(t, oldNode.Data, getSecret(gen.getNodeSecretName()).Data)
+				require.Equal(t, oldClient.Data, getSecret(gen.getClientSecretName()).Data)
 
 				// Make rotation due without deleting the existing secrets.
 				for _, name := range []string{gen.getCASecretName(), gen.getNodeSecretName(), gen.getClientSecretName()} {
@@ -177,6 +188,7 @@ func TestCertificateRotation(t *testing.T) {
 				newNode := getSecret(gen.getNodeSecretName())
 				newClient := getSecret(gen.getClientSecretName())
 				if rotateCA {
+					requireRSAKeyBits(t, newCA.Data[resource.CaCert], 3072)
 					require.NotEqual(t, oldCA.Data[resource.CaCert], newCA.Data[resource.CaCert])
 					require.Contains(t, string(newCA.Data[resource.CaCert]), string(oldCA.Data[resource.CaCert]))
 					require.Equal(t, newCA.Data[resource.CaCert], newNode.Data[resource.CaCert])
@@ -188,6 +200,9 @@ func TestCertificateRotation(t *testing.T) {
 						require.Equal(t, string(newCA.Data[resource.CaCert]), cm.Data[resource.CaCert])
 					}
 				} else {
+					require.Equal(t, oldCA.Data, newCA.Data)
+					requireRSAKeyBits(t, newNode.Data[corev1.TLSCertKey], 3072)
+					requireRSAKeyBits(t, newClient.Data[corev1.TLSCertKey], 3072)
 					require.NotEqual(t, oldNode.Data[corev1.TLSCertKey], newNode.Data[corev1.TLSCertKey])
 					require.NotEqual(t, oldClient.Data[corev1.TLSCertKey], newClient.Data[corev1.TLSCertKey])
 				}
@@ -200,6 +215,10 @@ func TestCertificateRotation(t *testing.T) {
 				require.Equal(t, before.IPAddresses, after.IPAddresses)
 				roots := x509.NewCertPool()
 				require.True(t, roots.AppendCertsFromPEM(newCA.Data[resource.CaCert]))
+				clientCert, err := security.GetCertObj(newClient.Data[corev1.TLSCertKey])
+				require.NoError(t, err)
+				_, err = clientCert.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
+				require.NoError(t, err)
 				hosts := []string{"test-crdb-public", "test-crdb-0.test-crdb.test-namespace.svc.cluster.local", "sql.example.com", "10.0.0.10"}
 				if operatorManaged {
 					hosts = append(hosts, "test-crdb-join", "test-crdb-join.test-namespace", "test-crdb-join.test-namespace.svc.cluster.local")
@@ -211,6 +230,15 @@ func TestCertificateRotation(t *testing.T) {
 			})
 		}
 	}
+}
+
+func requireRSAKeyBits(t *testing.T, pemCert []byte, bits int) {
+	t.Helper()
+	cert, err := security.GetCertObj(pemCert)
+	require.NoError(t, err)
+	key, ok := cert.PublicKey.(*rsa.PublicKey)
+	require.True(t, ok, "expected an RSA certificate")
+	require.Equal(t, bits, key.N.BitLen())
 }
 
 const testCALifetime = 5 * 366 * 24 * time.Hour   // five years

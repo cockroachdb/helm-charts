@@ -21,7 +21,8 @@ spec:
     - client auth
   privateKey:
     algorithm: RSA
-    size: 2048
+    size: 3072
+    rotationPolicy: Always
   commonName: root
   subject:
     organizations:

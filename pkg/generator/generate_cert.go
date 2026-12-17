@@ -35,7 +35,7 @@ import (
 	util "github.com/cockroachdb/helm-charts/pkg/utils"
 )
 
-const defaultKeySize = 2048
+const defaultKeySize = 3072
 
 // Options settable via command-line flags. See below for defaults.
 var keySize int
