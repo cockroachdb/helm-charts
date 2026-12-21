@@ -43,6 +43,23 @@ See [`manifests/README.md`](manifests/README.md) for the CRDs, rendered operator
 bundle, direct `CrdbCluster` examples, configuration guidance, and `kubectl`
 install order.
 
+## OpenShift SCC compatibility
+
+On OpenShift 4.14 or later, set `openshiftSCCCompatibility: true` before creating
+or migrating workloads. Use an operator image released after `v1.2.0` that
+supports `OPENSHIFT_SCC_COMPATIBILITY`. The setting applies to all workloads this
+operator instance manages. Changing it on a running operator does not roll existing pods.
+
+With the setting enabled, the operator leaves `runAsUser`, `runAsGroup` and
+`fsGroup` unset by default. The `restricted-v2` SCC assigns a UID and fsGroup.
+The operator pins CockroachDB pods to `restricted-v2` unless the pod template
+specifies `runAsUser` or sets its own `openshift.io/required-scc` annotation.
+Verify that your data PVCs support applying fsGroup before using this mode.
+
+See the OpenShift sections of the [legacy operator migration guide](../../../docs/migration/operator/controller_migration.md#openshift)
+and the [Helm StatefulSet migration guide](../../../docs/migration/helm/controller_migration.md#openshift)
+for migration prerequisites and OperatorHub options.
+
 ## Upgrade
 
 Modify the required configuration in [`operator/values.yaml`](/cockroachdb-operator/charts/operator/values.yaml) and perform an upgrade through Helm:

@@ -36,6 +36,29 @@ Before starting migration, verify your cluster configuration is supported.
 | NetworkPolicy | No | Must be recreated manually if present |
 | Log-config Secret | Yes | Automatically converted to ConfigMap (operator uses ConfigMaps, Helm uses Secrets) |
 
+## OpenShift
+
+Run this migration with the CockroachDB Operator installed through Helm or,
+when the certified bundle is available, through OperatorHub. The migration
+controller can adopt a StatefulSet directly using `v1beta1`.
+
+Use OpenShift 4.14 or later. For the data PVCs, verify the CSI driver applies
+fsGroup for the volume and access mode. On drivers where Kubernetes applies
+ownership, check the `CSIDriver` object's `spec.fsGroupPolicy` for `File` or
+`ReadWriteOnceWithFSType`. The latter requires a filesystem type and a
+`ReadWriteOnce` access mode. If the CSI driver handles fsGroup at mount time,
+verify that behavior with the same storage class during rehearsal. Volumes
+that do not apply fsGroup, including drivers with `None` and typical NFS or
+`hostPath` setups, can leave the existing data directory unreadable by the
+replacement pods.
+
+Use a release after `v1.2.0` that supports SCC compatibility. When SCC compatibility
+is enabled, replacement pods retain the StatefulSet's pod security context, including
+an explicit `runAsUser`. In that case the operator skips the `restricted-v2` pin.
+Verify the source ServiceAccount can still use an SCC that allows the retained UID,
+and preserve its SCC grants through migration and Helm adoption. Check the admitted
+SCC and SQL health on the replacement pods.
+
 ## Before You Begin
 
 Rehearse on a separate test cluster first, even when the real cluster is a development
@@ -86,17 +109,19 @@ Before starting:
 - The operator needs `get` on `cert-manager.io/certificates` to discover certificate
   ownership when cert-manager CRDs are installed, including self-signed sources and
   Helm-provided certificates. cert-manager sources also need `patch` to add join names.
-  Insecure sources do not need it. Use the operator chart or standalone bundle from
-  this release; both grant these permissions.
+  Insecure sources do not need it. Use the operator chart, standalone Kubernetes
+  manifests, or the certified OperatorHub bundle when available. These installation
+  methods grant the required permissions.
 
 If legacy operators also manage clusters in this Kubernetes cluster, rehearse namespace
 scoping during installation. Check `WATCH_NAMESPACE` (`watchNamespaces` in chart values),
 webhooks and RBAC for each deployment, especially when several legacy operators run.
 Contact Cockroach Labs if their scopes or coexistence behavior are unclear.
 
-Install the CockroachDB Operator with `migration.enabled=true` (`--enable-migration`).
-If legacy-operator clusters exist elsewhere in the Kubernetes cluster, keep a reachable
-migration-enabled operator for their conversion webhook until coexistence cleanup finishes.
+Use a migration-enabled CockroachDB Operator as described in
+[Step 4](#step-4-install-cockroachdb-operator-with-migration-enabled). If legacy-operator
+clusters exist elsewhere in the Kubernetes cluster, keep a reachable migration-enabled
+operator for their conversion webhook until coexistence cleanup finishes.
 
 Verify the following before starting migration:
 
@@ -288,6 +313,28 @@ No ongoing rolling updates, scale operations, or pending evictions.
 Install the operator with migration enabled. This registers the migration controller
 which watches for the `crdb.io/migrate` label.
 
+### OperatorHub on OpenShift
+
+Once the certified bundle is available, install the CockroachDB Operator from
+OperatorHub in all-namespaces mode. The bundle enables migration and SCC
+compatibility itself. Choose Manual approval for its Subscription and approve
+the initial InstallPlan. During migration, leave upgrade InstallPlans unapproved.
+The operator watches the entire cluster in this mode. Before installing it,
+verify that no other CockroachDB operator is running. If the CrdbCluster CRD
+is already present, verify that it lists only `v1beta1` in `status.storedVersions`.
+For a legacy operator migration, follow the
+[legacy operator guide](../operator/controller_migration.md#openshift).
+
+Verify that the CSV reaches `Succeeded`, its operator Deployment is Ready,
+and the `v1beta1` CrdbCluster and CrdbNode APIs are available. Check that the
+node's `topology.kubernetes.io/region` label resolves to the region used by
+the source, then proceed to [Step 5](#step-5-start-migration).
+
+### Helm installation
+
+On OpenShift, add `--set openshiftSCCCompatibility=true` to the Helm install commands
+below. Use a chart that exposes this value and an operator image that supports it.
+
 For a new operator installation managed by GitOps, set `selfSignedOperatorCerts=true` so
 the operator manages its webhook TLS Secret instead of Helm generating it during renders.
 This setting is separate from database TLS. Choose it before installation. For an existing
@@ -309,11 +356,10 @@ helm upgrade --install crdb-operator ./cockroachdb-operator/charts/operator \
 Verify the operator is running and CRDs are available:
 
 ```bash
-kubectl get pods -l app=cockroachdb-operator -n $NAMESPACE
-kubectl get crd crdbclusters.crdb.cockroachlabs.com
-
-# Verify both API versions are accessible (conversion webhook is active)
-kubectl api-resources | grep crdbclusters
+# Use the operator release namespace if it differs from the workload namespace.
+kubectl rollout status deployment/cockroach-operator -n "$NAMESPACE"
+kubectl get crd crdbclusters.crdb.cockroachlabs.com crdbnodes.crdb.cockroachlabs.com
+kubectl api-resources --api-group=crdb.cockroachlabs.com
 ```
 
 If a legacy operator is also running in the cluster for other namespaces, scope the CockroachDB
@@ -774,6 +820,10 @@ If you are using the standard `topology.kubernetes.io/*` labels, the kubebuilder
 are correct and no action is needed.
 
 ## Step 13: Run Helm Upgrade with CockroachDB Chart
+
+If you installed the operator through OperatorHub, it continues to receive operator
+updates through its OLM Subscription. This Helm upgrade adopts the database workload
+using the standalone CockroachDB chart.
 
 Before upgrading, verify the operator has fully reconciled the migrated cluster. Do not
 proceed until `generation` and `observedGeneration` match and all pods are running.
