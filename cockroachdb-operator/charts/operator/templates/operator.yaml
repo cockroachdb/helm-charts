@@ -562,6 +562,10 @@ spec:
               value: "{{ .Values.relatedImages.inotifywait.registry | default .Values.image.registry }}/{{ .Values.relatedImages.inotifywait.repository }}:{{ .Values.relatedImages.inotifywait.tag | default .Values.image.tag }}"
             - name: CLOUD_REGION
               value: {{ .Values.cloudRegion }}
+            {{- if .Values.openshiftSCCCompatibility }}
+            - name: OPENSHIFT_SCC_COMPATIBILITY
+              value: "true"
+            {{- end }}
             # When watchNamespaces is set, restrict the operator to those namespaces only.
             {{- if (.Values.watchNamespaces | trim) }}
             - name: WATCH_NAMESPACE
