@@ -44,20 +44,31 @@ install order.
 
 ## OpenShift SCC compatibility
 
-On OpenShift 4.14 or later, set `openshiftSCCCompatibility: true` before creating
-or migrating workloads. Use an operator image released after `v1.2.0` that
-supports `OPENSHIFT_SCC_COMPATIBILITY`. The setting applies to all workloads this
-operator instance manages. Changing it on a running operator does not roll existing pods.
+These instructions cover OpenShift 4.14 or later and the certified bundle
+distributed through the Red Hat catalog in OpenShift OperatorHub. The bundle
+already sets `OPENSHIFT_SCC_COMPATIBILITY=true`. On other Kubernetes platforms,
+leave the SCC setting disabled even if you use OLM.
+
+| Starting point | Operator installation on OpenShift |
+|---|---|
+| Fresh `v1beta1` cluster | Install the certified bundle from OperatorHub once available, or install the operator chart with SCC compatibility enabled before creating the cluster. |
+| [Legacy `v1alpha1` operator migration](../../../docs/migration/operator/controller_migration.md#openshift) | Start with the operator chart or standalone manifests and enable SCC compatibility before migrating. You can switch to the certified bundle after migration and CRD storage-version cleanup. |
+| [Helm StatefulSet migration](../../../docs/migration/helm/controller_migration.md#openshift) | Use the certified bundle from the start once available, or enable SCC compatibility on the Helm-installed operator before migrating. |
+
+For a Helm-installed operator, set `openshiftSCCCompatibility: true` in the
+operator chart values or pass `--set openshiftSCCCompatibility=true`. Use an
+operator image released after `v1.2.0` that supports the setting. It applies to
+every workload the operator manages. Changing it on a running operator does
+not roll existing pods.
+
+When OLM manages the operator, you can still manage the database workload with
+the separate [CockroachDB workload chart](../cockroachdb/README.md).
 
 With the setting enabled, the operator leaves `runAsUser`, `runAsGroup` and
 `fsGroup` unset by default. The `restricted-v2` SCC assigns a UID and fsGroup.
 The operator pins CockroachDB pods to `restricted-v2` unless the pod template
 specifies `runAsUser` or sets its own `openshift.io/required-scc` annotation.
 Verify that your data PVCs support applying fsGroup before using this mode.
-
-See the OpenShift sections of the [legacy operator migration guide](../../../docs/migration/operator/controller_migration.md#openshift)
-and the [Helm StatefulSet migration guide](../../../docs/migration/helm/controller_migration.md#openshift)
-for migration prerequisites and OperatorHub options.
 
 ## Upgrade
 
