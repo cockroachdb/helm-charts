@@ -156,6 +156,60 @@ func TestOperatorUnscopedPermissions(t *testing.T) {
 	})
 }
 
+// TestOperatorOpenShiftSCCCompatibility checks that the setting turns on the operator's
+// mode and drops its own SCC grant, but keeps the grant for CockroachDB ServiceAccounts.
+func TestOperatorOpenShiftSCCCompatibility(t *testing.T) {
+	t.Parallel()
+
+	sccEnv := corev1.EnvVar{Name: "OPENSHIFT_SCC_COMPATIBILITY", Value: "true"}
+	sccRule := rbacv1.PolicyRule{
+		APIGroups: []string{"security.openshift.io"},
+		Resources: []string{"securitycontextconstraints"},
+		Verbs:     []string{"use"},
+	}
+
+	for _, tc := range []struct {
+		name    string
+		values  map[string]string
+		enabled bool
+	}{
+		{name: "default"},
+		{name: "disabled", values: map[string]string{"openshiftSCCCompatibility": "false"}},
+		{name: "enabled", values: map[string]string{"openshiftSCCCompatibility": "true"}, enabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			options := &helm.Options{
+				KubectlOptions: k8s.NewKubectlOptions("", "", "cockroach-ns"),
+				SetValues: map[string]string{
+					"nodeReader.enabled":                        "true",
+					"nodeReader.subjects[0].namespace":          "tenant-a",
+					"nodeReader.subjects[0].serviceAccountName": "crdb-cockroachdb",
+				},
+			}
+			for key, value := range tc.values {
+				options.SetValues[key] = value
+			}
+
+			res := renderOperatorResources(t, options)
+			env := res.Deployment.Spec.Template.Spec.Containers[0].Env
+			if tc.enabled {
+				require.Contains(t, env, sccEnv)
+				require.NotContains(t, res.ClusterRole.Rules, sccRule)
+			} else {
+				require.NotContains(t, env, sccEnv)
+				require.Contains(t, res.ClusterRole.Rules, sccRule)
+			}
+
+			var nodeReader rbacv1.ClusterRole
+			output := helm.RenderTemplate(t, options, operatorChartPath, releaseName, []string{"templates/node-reader-rbac.yaml"})
+			require.NoError(t, yaml.NewYAMLOrJSONDecoder(strings.NewReader(output), 4096).Decode(&nodeReader))
+			require.Contains(t, nodeReader.Rules, sccRule)
+		})
+	}
+}
+
 // TestOperatorNamespaceScopedMode tests that with watchNamespaces set, cluster scoped resources
 // include the release namespace suffix, WATCH_NAMESPACE is set, and the webhook rule
 // covers both the global and namespace suffixed webhook names.
