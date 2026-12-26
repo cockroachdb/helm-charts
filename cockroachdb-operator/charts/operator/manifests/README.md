@@ -1,8 +1,9 @@
 # Install the CockroachDB Operator without Helm
 
-This directory contains a rendered Kubernetes bundle for customers that deploy
+This directory contains rendered Kubernetes manifests for customers that deploy
 the CockroachDB Operator directly with `kubectl`, Argo CD, Flux, or another
-GitOps system.
+GitOps system. They are not the OperatorHub bundle, see
+[OpenShift](../README.md#openshift) for that.
 
 The public artifacts are:
 
@@ -23,7 +24,7 @@ The public artifacts are:
 - Access to the images listed in
   [`../../../images.txt`](../../../images.txt).
 
-The checked-in bundle uses namespace `cockroachdb`, runs three operator replicas,
+The checked-in manifest uses namespace `cockroachdb`, runs three operator replicas,
 sets `CLOUD_REGION=local`, watches all namespaces, and uses operator-managed
 self-signed webhook certificates. The operator persists one CA and serving
 certificate in the shared `cockroach-operator-certs` Secret. Each replica
@@ -72,7 +73,7 @@ Read the comments and prerequisites in each example. In particular, provision
 referenced certificate, CMEK, image pull, and other Secrets before creating the
 `CrdbCluster`.
 
-## Configure the bundle
+## Configure the manifest
 
 Because this is rendered YAML, customize a copy with Kustomize, a GitOps
 overlay, or an equivalent manifest-management tool:
@@ -94,9 +95,14 @@ which are Helm values examples rather than directly applicable manifests.
   list to restrict reconciliation. Do not run operators with overlapping watch
   scopes.
 - Change `CLOUD_REGION`, replica count, and resource requests/limits as needed.
+- On OpenShift, set `OPENSHIFT_SCC_COMPATIBILITY` to `"true"` on the Deployment
+  before you create the first cluster, and remove the
+  `securitycontextconstraints` rule from the operator's ClusterRole. See
+  [OpenShift](../README.md#openshift).
 - Mirror and replace the operator image and the
   `RELATED_IMAGE_INIT_CONTAINER` and `RELATED_IMAGE_INOTIFYWAIT` values for
-  air-gapped installations.
+  air-gapped installations. Mirror the CockroachDB image too and set it on the
+  `CrdbCluster`.
 - Replace the self-signed certificate mode if stable, externally managed
   webhook certificates are required.
 
@@ -105,7 +111,7 @@ describes the operator implementation and source artifacts.
 
 ## Update and uninstall
 
-Update the operator bundle. The operator installs its matching CRDs at startup:
+Update the operator manifest. The operator installs its matching CRDs at startup:
 
 ```shell
 kubectl apply \
@@ -115,7 +121,7 @@ kubectl apply \
 Do not delete the CRDs during an operator uninstall or rollback. Deleting a CRD
 also deletes its custom resources.
 
-The rendered operator bundle is generated from the chart:
+The rendered operator manifest is generated from the chart:
 
 ```shell
 make generate/operator-manifest

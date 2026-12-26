@@ -36,6 +36,21 @@ Before starting migration, verify your cluster configuration is supported.
 | NetworkPolicy | No | Must be recreated manually if present |
 | Log-config Secret | Yes | Automatically converted to ConfigMap (operator uses ConfigMaps, Helm uses Secrets) |
 
+## OpenShift
+
+Skip this section if you don't run on OpenShift.
+
+- You can run this migration with the operator installed through Helm, or from OperatorHub once the
+  certified operator is available. See
+  [Step 4](#step-4-install-cockroachdb-operator-with-migration-enabled).
+- Use OpenShift 4.14 or later and operator v1.3.0 or later.
+- The data volumes need storage that applies `fsGroup`. Check `fsGroupPolicy` on the `CSIDriver` of
+  your storage class. `File` and `ReadWriteOnceWithFSType` work. With `None`, NFS or `hostPath`,
+  the replacement pods can fail with permission denied on the data directory.
+- Replacement pods keep the security context of your StatefulSet, including its `runAsUser`. They run
+  under the same SCC as before, so leave the SCC access of the StatefulSet's service account in place
+  during and after the migration.
+
 ## Before You Begin
 
 Rehearse on a separate test cluster first, even when the real cluster is a development
@@ -86,8 +101,8 @@ Before starting:
 - The operator needs `get` on `cert-manager.io/certificates` to discover certificate
   ownership when cert-manager CRDs are installed, including self-signed sources and
   Helm-provided certificates. cert-manager sources also need `patch` to add join names.
-  Insecure sources do not need it. Use the operator chart or standalone bundle from
-  this release; both grant these permissions.
+  Insecure sources do not need it. Every way to install the operator grants these
+  permissions.
 
 If legacy operators also manage clusters in this Kubernetes cluster, rehearse namespace
 scoping during installation. Check `WATCH_NAMESPACE` (`watchNamespaces` in chart values),
@@ -288,6 +303,15 @@ No ongoing rolling updates, scale operations, or pending evictions.
 Install the operator with migration enabled. This registers the migration controller
 which watches for the `crdb.io/migrate` label.
 
+**From OperatorHub (OpenShift).** Once the certified operator is available, you can install it from
+OperatorHub instead of running the Helm commands in this step. Migration is already enabled. Read
+[Install from OperatorHub](../../../cockroachdb-operator/charts/operator/README.md#install-from-operatorhub)
+first, choose Manual approval, and don't approve an upgrade while a migration is running. If a
+legacy operator still runs anywhere in this Kubernetes cluster, use Helm. Wait until the CSV reaches
+`Succeeded`, then go to [Step 5](#step-5-start-migration).
+
+**With Helm.** On OpenShift, add `--set openshiftSCCCompatibility=true` to the commands below.
+
 For a new operator installation managed by GitOps, set `selfSignedOperatorCerts=true` so
 the operator manages its webhook TLS Secret instead of Helm generating it during renders.
 This setting is separate from database TLS. Choose it before installation. For an existing
@@ -309,7 +333,7 @@ helm upgrade --install crdb-operator ./cockroachdb-operator/charts/operator \
 Verify the operator is running and CRDs are available:
 
 ```bash
-kubectl get pods -l app=cockroachdb-operator -n $NAMESPACE
+kubectl rollout status deployment/cockroach-operator
 kubectl get crd crdbclusters.crdb.cockroachlabs.com
 
 # Verify both API versions are accessible (conversion webhook is active)

@@ -39,6 +39,29 @@ Before starting migration, verify your cluster configuration is supported.
 | NetworkPolicy | No | Must be recreated manually if present |
 | Log ConfigMap key format | Yes | `logging.yaml` key automatically renamed to `logs.yaml` (reversed on rollback) |
 
+## OpenShift
+
+Skip this section if you don't run on OpenShift.
+
+- Install the CockroachDB Operator with Helm or the
+  [manifests](../../../cockroachdb-operator/charts/operator/manifests/README.md) for this migration,
+  also if the legacy operator came from OperatorHub. The OperatorHub version of the CockroachDB
+  Operator works only with `v1beta1` clusters and doesn't start while `v1alpha1` clusters exist.
+  You can [move to it](#move-the-operator-to-operatorhub-on-openshift) after the migration.
+- Use OpenShift 4.14 or later and operator v1.3.0 or later.
+- Turn on `openshiftSCCCompatibility` when you install the operator in
+  [Step 5](#step-5-install-cockroachdb-operator-with-migration-enabled). The replacement pods then
+  run under the `restricted-v2` SCC with user and group IDs that OpenShift assigns, instead of the
+  legacy operator's fixed user.
+- The data volumes need storage that applies `fsGroup`. Check `fsGroupPolicy` on the `CSIDriver` of
+  your storage class. `File` and `ReadWriteOnceWithFSType` work. With `None`, NFS or `hostPath`,
+  the replacement pods can fail with permission denied on the data directory.
+
+If you already migrated a cluster with the setting off, its pods keep the fixed user and still
+depend on the SCC access that the legacy operator set up for their service account. Turning the
+setting on or moving to OperatorHub doesn't change that. Keep that access in place and contact
+Cockroach Labs before you change the user of those pods.
+
 ## Before You Begin
 
 Rehearse on a separate test cluster first, even when the real cluster is a development
@@ -80,8 +103,7 @@ Before starting:
   ownership when cert-manager CRDs are installed, including self-signed sources and
   Helm-provided certificates. cert-manager sources also need `patch` to add join names.
   Explicit external legacy-operator Secrets skip that probe. Insecure sources do not
-  need it. Use the operator chart or standalone bundle from this release; both grant
-  these permissions.
+  need it. The operator chart and the manifests both grant these permissions.
 
 If legacy operators also manage clusters in this Kubernetes cluster, rehearse namespace
 scoping during installation. Check `WATCH_NAMESPACE` (`watchNamespaces` in chart values),
@@ -259,11 +281,23 @@ nodes lack the label.
 
 ## Step 5: Install CockroachDB Operator with Migration Enabled
 
-If OLM manages the legacy operator, arrange with your platform administrator to prevent
-OLM from upgrading it or reverting the shared CRD and webhook changes during migration.
-Rehearse that arrangement first. Do not delete the CRD or remove the legacy operator while
-it still manages source clusters. Contact Cockroach Labs if you cannot keep these resources
-stable throughout migration and coexistence cleanup.
+If the legacy operator was installed from OperatorHub, stop OLM from upgrading it first. An
+upgrade during migration rewrites the shared CRD and the webhooks. Bring the legacy operator to
+the version you want to migrate from, then set its Subscription to Manual approval:
+
+```bash
+kubectl get subscriptions.operators.coreos.com --all-namespaces
+export LEGACY_SUBSCRIPTION=<subscription-name>
+export LEGACY_OPERATOR_NAMESPACE=<subscription-namespace>
+
+kubectl patch subscriptions.operators.coreos.com $LEGACY_SUBSCRIPTION \
+  -n $LEGACY_OPERATOR_NAMESPACE --type merge \
+  -p '{"spec":{"installPlanApproval":"Manual"}}'
+```
+
+Don't approve new InstallPlans in that namespace until the legacy operator is removed in
+[Step 12](#step-12-uninstall-the-legacy-operator-and-clean-up-coexistence). If a tool such as
+Argo CD manages the Subscription, make the change there.
 
 For a new operator installation managed by GitOps, set `selfSignedOperatorCerts=true` so
 the operator manages its webhook TLS Secret instead of Helm generating it during renders.
@@ -285,6 +319,8 @@ helm upgrade --install crdb-operator ./cockroachdb-operator/charts/operator \
   --set appLabel=cockroachdb-operator
 ```
 
+On OpenShift, add `--set openshiftSCCCompatibility=true` to this command and to the one below.
+
 Setting `watchNamespaces` is optional. It restricts the CockroachDB Operator to a subset of
 namespaces, which can be useful for reducing blast radius in large environments.
 
@@ -303,6 +339,19 @@ tells this operator which region entry it reconciles.
 
 > `migration.enabled=true` on the **operator chart** enables the migration controller and
 > registers the conversion webhook (translates between v1alpha1 and v1beta1).
+
+If you install with the
+[manifests](../../../cockroachdb-operator/charts/operator/manifests/README.md) instead of Helm,
+set the same options on the operator Deployment:
+
+| Chart value | Setting in the manifests |
+|---|---|
+| `migration.enabled=true` | Argument `-enable-migration` |
+| `selfSignedOperatorCerts=true` | Argument `-self-signed-operator-certs=true`, already set in the manifests |
+| `cloudRegion` | Environment variable `CLOUD_REGION` |
+| `watchNamespaces` | Environment variable `WATCH_NAMESPACE` |
+| `openshiftSCCCompatibility=true` | Environment variable `OPENSHIFT_SCC_COMPATIBILITY` set to `"true"` |
+| `appLabel` | The `app` label on the Deployment, its selector and pods, and the Service selector |
 
 Verify the operator is running and the conversion webhook is active:
 
@@ -354,7 +403,7 @@ continue to work normally.
 |---|---|
 | Migrating or creating v1beta1 clusters without patching legacy operator webhooks | The legacy operator's webhooks use `matchPolicy: Equivalent` (the Kubernetes default), so they can intercept v1beta1 requests after converting them to v1alpha1. This can block migration and other v1beta1 operations. |
 | Both operators reconciling the same cluster | Only one operator should own a cluster at a time. Use `crdb.io/skip-reconcile=true` to hand off. |
-| Running both operators with overlapping namespace scopes | Untested. Use `watchNamespaces` to separate them if needed. |
+| Two CockroachDB Operators watching the same namespace | Both reconcile the same clusters. Give each one its own `watchNamespaces`. A legacy operator that watches all namespaces is fine next to them, because it skips clusters with `crdb.io/skip-reconcile=true`. |
 
 #### How webhook isolation works
 
@@ -364,7 +413,8 @@ use the Kubernetes default (`Equivalent`), which can cause them to intercept v1b
 after Kubernetes converts them to v1alpha1. Before enabling migration, update both the
 validating and mutating legacy operator webhooks to use `matchPolicy: Exact`.
 
-**Option 1: Edit the legacy operator manifest before installing.** Download the manifest,
+**Option 1: Edit the legacy operator manifest before installing.** This doesn't apply to a legacy
+operator from OperatorHub. Download the manifest,
 add `matchPolicy: Exact` to both webhook entries, then apply:
 
 ```bash
@@ -374,13 +424,39 @@ curl -sL https://raw.githubusercontent.com/cockroachdb/cockroach-operator-legacy
 ```
 
 **Option 2: Patch the live webhook configs.** This does not persist across legacy operator
-redeploys:
+redeploys. For a legacy operator installed from its manifest:
 
 ```bash
 kubectl patch validatingwebhookconfiguration cockroach-operator-validating-webhook-configuration \
   --type=json -p='[{"op":"add","path":"/webhooks/0/matchPolicy","value":"Exact"}]'
 kubectl patch mutatingwebhookconfiguration cockroach-operator-mutating-webhook-configuration \
   --type=json -p='[{"op":"add","path":"/webhooks/0/matchPolicy","value":"Exact"}]'
+```
+
+For a legacy operator installed from OperatorHub, OLM generates the webhook names. This command
+finds the legacy webhooks by the API version they handle and patches them (requires `jq`):
+
+```bash
+kubectl get validatingwebhookconfigurations,mutatingwebhookconfigurations -o json \
+  | jq -r '.items[] | .kind as $kind | .metadata.name as $name
+      | (.webhooks // []) | to_entries[]
+      | select(any(.value.rules[]?;
+          (.apiGroups | index("crdb.cockroachlabs.com")) and .apiVersions == ["v1alpha1"]))
+      | "\($kind) \($name) \(.key)"' \
+  | while read -r KIND NAME INDEX; do
+      kubectl patch "$KIND" "$NAME" --type=json \
+        -p="[{\"op\":\"add\",\"path\":\"/webhooks/$INDEX/matchPolicy\",\"value\":\"Exact\"}]"
+    done
+```
+
+It should patch one validating and one mutating webhook. OLM can set them back when it installs or
+upgrades the legacy operator or renews its certificates. Check them again right before you start
+each migration and before you delete the StatefulSet in Step 8:
+
+```bash
+kubectl get validatingwebhookconfigurations,mutatingwebhookconfigurations \
+  -o custom-columns='NAME:.metadata.name,VERSIONS:.webhooks[*].rules[*].apiVersions,POLICY:.webhooks[*].matchPolicy' \
+  | grep -E 'NAME|v1alpha1'
 ```
 
 With both sides using `matchPolicy: Exact`, a v1alpha1 request triggers only the legacy
@@ -1083,7 +1159,16 @@ v1beta1 clusters do not need the migration flag as long as another operator has 
 You can create new v1beta1 clusters at any point during migration. Install a namespace-scoped
 CockroachDB Operator in a separate namespace and create v1beta1 CrdbCluster resources directly.
 The mutating webhook automatically injects `crdb.io/skip-reconcile=true` so the legacy
-operator ignores these clusters.
+operator ignores these clusters. Check it after you create a cluster. This prints `true`:
+
+```bash
+kubectl get crdbclusters.v1beta1.crdb.cockroachlabs.com <name> -n <namespace> \
+  -o jsonpath='{.metadata.labels.crdb\.io/skip-reconcile}'
+```
+
+This also applies if you move data with backup and restore instead of migrating in place. As long
+as any v1alpha1 cluster exists, use an operator installed with Helm or the manifests. The
+OperatorHub version doesn't start until the old clusters are gone and Step 13 is done.
 
 These clusters remain compatible with Helm and other Server-Side Apply clients during
 coexistence.
@@ -1152,9 +1237,21 @@ and is healthy. A migrated cluster can be adopted by Helm in Step 11 while other
 are still migrating. Do not uninstall the legacy operator or remove `skip-reconcile` until no
 v1alpha1 clusters remain.
 
-The legacy operator v2.18.7 bundle creates the Deployment, webhook Service, ServiceAccount,
-ClusterRole, ClusterRoleBinding, and admission webhook configurations listed below. Remove those
-resources after the last legacy-operator cluster is migrated:
+If the legacy operator was installed from OperatorHub, delete its Subscription and then its
+ClusterServiceVersion (CSV). Deleting only the Deployment doesn't work, because OLM creates it
+again. OLM removes the operator, its RBAC and its webhooks, and leaves the CRDs in place. Use the
+variables from Step 5:
+
+```bash
+LEGACY_CSV=$(kubectl get subscriptions.operators.coreos.com $LEGACY_SUBSCRIPTION \
+  -n $LEGACY_OPERATOR_NAMESPACE -o jsonpath='{.status.installedCSV}')
+echo $LEGACY_CSV   # cockroach-operator.v2.x.x
+
+kubectl delete subscriptions.operators.coreos.com $LEGACY_SUBSCRIPTION -n $LEGACY_OPERATOR_NAMESPACE
+kubectl delete clusterserviceversions.operators.coreos.com $LEGACY_CSV -n $LEGACY_OPERATOR_NAMESPACE
+```
+
+If the legacy operator was installed from its v2.18.7 manifest, delete the resources it created:
 
 ```bash
 kubectl delete deployment cockroach-operator-manager \
@@ -1233,7 +1330,8 @@ When the operator restarts without the flag, it sees that `storedVersions` no lo
 v1alpha1, sets v1alpha1 `served=false` on the CRD, and removes the conversion webhook.
 No manual patch to `spec.conversion` is needed. Changing the migration flag triggers the
 required restart. If migration was already disabled, restart the operator Deployment
-after patching `storedVersions`.
+after patching `storedVersions`. If you installed with the manifests, remove the
+`-enable-migration` argument instead of running the Helm command.
 
 ```bash
 helm upgrade crdb-operator ./cockroachdb-operator/charts/operator \
@@ -1267,6 +1365,42 @@ version) will fail with webhook connection errors. To recover:
 3. Optionally remove v1alpha1 from the CRD's `spec.versions` if no v1alpha1 clusters remain.
 
 Always complete Steps 13-14 before uninstalling the operator.
+
+### Move the operator to OperatorHub on OpenShift
+
+This step is optional. You can also stay on the operator you installed with Helm or the manifests.
+The certified operator isn't published yet, so these steps apply once it is available in
+OperatorHub.
+
+Your databases keep running during the move, but no operator manages them for a few minutes. Don't
+change clusters in that time.
+
+1. Finish Steps 12 to 14 for every cluster. All clusters are healthy, the legacy Subscription and
+   CSV are gone, and `storedVersions` is `["v1beta1"]`.
+2. Compare the [OperatorHub version](../../../cockroachdb-operator/charts/operator/README.md#install-from-operatorhub)
+   with your setup. It watches all namespaces and takes the region from the node label or the
+   Subscription. Remove every other CockroachDB Operator in the Kubernetes cluster too.
+3. If you use `nodeReader` in the operator chart, create that ClusterRole and ClusterRoleBinding
+   yourself first. The database pods need them, and the next command deletes them.
+4. Uninstall the operator release. Keep the CockroachDB chart release, the CRDs and the PVCs.
+
+   ```bash
+   helm uninstall crdb-operator -n <operator-namespace>
+   ```
+
+5. Delete the webhooks it leaves behind, so they don't block changes to your clusters. The names
+   end in `-<operator-namespace>` if you had set `watchNamespaces`.
+
+   ```bash
+   kubectl delete validatingwebhookconfiguration cockroach-webhook-config --ignore-not-found
+   kubectl delete mutatingwebhookconfiguration cockroach-mutating-webhook-config --ignore-not-found
+   ```
+
+6. Install the CockroachDB Operator from OperatorHub. Check that its CSV reaches `Succeeded` and
+   that your clusters and pods are still healthy.
+
+From then on, OLM upgrades the operator. Keep managing your clusters through the CockroachDB chart
+or your `CrdbCluster` manifests.
 
 ### Migration metadata
 

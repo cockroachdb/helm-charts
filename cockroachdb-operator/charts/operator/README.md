@@ -40,8 +40,93 @@ $ helm install $CRDBOPERATOR ./cockroachdb-operator/charts/operator -n $NAMESPAC
 
 Non-Helm users can install the operator from the checked-in Kubernetes manifests.
 See [`manifests/README.md`](manifests/README.md) for the CRDs, rendered operator
-bundle, direct `CrdbCluster` examples, configuration guidance, and `kubectl`
+manifest, direct `CrdbCluster` examples, configuration guidance, and `kubectl`
 install order.
+
+## OpenShift
+
+OpenShift 4.14 or later is supported, with operator v1.3.0 or later. How you install the operator
+depends on where you start:
+
+| Starting point | Operator installation |
+|---|---|
+| New cluster | This chart, or the certified operator from OperatorHub once it is available. |
+| [Cluster run by the legacy operator](../../../docs/migration/operator/controller_migration.md#openshift) | This chart or the [manifests](manifests/README.md). The OperatorHub version can't run this migration. You can move to it afterwards. |
+| [Cluster installed with the legacy Helm chart](../../../docs/migration/helm/controller_migration.md#openshift) | This chart, or OperatorHub once it is available. |
+
+Whichever way you install the operator, create and manage the database with the
+[CockroachDB chart](../cockroachdb/README.md) or a `CrdbCluster` manifest.
+
+### Install with this chart
+
+Turn on `openshiftSCCCompatibility` before you create the first cluster:
+
+```shell
+$ helm install $CRDBOPERATOR ./cockroachdb-operator/charts/operator -n $NAMESPACE \
+  --set openshiftSCCCompatibility=true
+```
+
+OpenShift then assigns the user and group IDs of the CockroachDB pods, and the pods run under the
+`restricted-v2` SCC. Things to know:
+
+- The data volumes need storage that applies `fsGroup`. Check `fsGroupPolicy` on the `CSIDriver` of
+  your storage class. `File` and `ReadWriteOnceWithFSType` work. `None`, NFS and `hostPath` don't,
+  and pods fail with permission denied on the data directory.
+- Leave `runAsUser`, `runAsGroup` and `fsGroup` out of `podTemplate`. A pod with its own `runAsUser`
+  isn't tied to `restricted-v2`, so its service account needs an SCC that allows that user.
+- The setting applies to every cluster this operator manages. Changing it later doesn't restart
+  existing pods.
+- Leave it off on other Kubernetes platforms.
+
+### Install from OperatorHub
+
+The certified operator isn't published yet. Once it is available, install the
+`cockroachdb-operator-v2` package from OperatorHub. The `cockroachdb-certified` package is the legacy
+operator. The new one has the OpenShift and migration settings turned on and manages its own webhook
+certificates. It differs from this chart in a few ways:
+
+- It watches all namespaces. `watchNamespaces`, `appLabel` and the other values of this chart
+  don't apply. Don't run it next to another CockroachDB Operator.
+- It works only with `v1beta1` clusters and doesn't start while the `CrdbCluster` CRD still lists
+  `v1alpha1` in `status.storedVersions`.
+- The operator reads its region from the `topology.kubernetes.io/region` label on its node. If your
+  nodes don't have that label, set the region on the Subscription:
+
+  ```yaml
+  spec:
+    config:
+      env:
+        - name: CLOUD_REGION
+          value: us-east-1
+  ```
+
+- Choose Manual approval for the Subscription if you want to decide when the operator is upgraded.
+
+### Use the Red Hat images
+
+The operator images are also certified in the Red Hat registry. Using them takes all four values,
+because `image` alone changes only the operator:
+
+```yaml
+image:
+  registry: registry.connect.redhat.com/cockroachdb
+  repository: operator-v2
+relatedImages:
+  initContainer:
+    repository: operator-v2-init-container
+  inotifywait:
+    repository: operator-v2-cert-reloader
+```
+
+### Mirrored and disconnected clusters
+
+Mirror the operator, init container and cert reloader images, and set the values above to your
+registry. The CockroachDB image is separate. It isn't part of the OperatorHub bundle either. Mirror
+it as well and set it on the cluster, either by digest or by tag through an `ImageTagMirrorSet`. The
+operator needs no extra environment variables for it, unlike the legacy operator.
+
+[`images.txt`](../../images.txt) lists every image the charts use, and
+[`mirror-images.sh`](../../../scripts/mirror-images.sh) copies them to your registry.
 
 ## Upgrade
 
