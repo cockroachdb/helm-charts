@@ -10,10 +10,14 @@ on:
         description: Collect extra cloud debug snapshots and logs
         type: boolean
         default: false
+      openshift_operator_bundle_image:
+        description: Install the operator on OpenShift from this OLM bundle image instead of the Helm chart
+        type: string
+        default: ""
 
 env:
   E2E_DEBUG: ${{ inputs.collect_debug || false }}
-  OPENSHIFT_VERSION: "4.17.16"
+  OPENSHIFT_OPERATOR_BUNDLE_IMAGE: ${{ inputs.openshift_operator_bundle_image }}
   SUBCTL_VERSION: "v0.24.0"
 
 jobs:
@@ -22,16 +26,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        provider: [k3d, kind, gcp, openshift, azure]
+        provider: [k3d, kind, gcp, azure]
+        include:
+          - provider: openshift
+            openshift_version: "4.22.27"
+          - provider: openshift
+            openshift_version: "5.0.6"
     timeout-minutes: 300
     concurrency:
-      group: ${{ matrix.provider == 'azure' && format('helm-charts-azure-e2e-{0}-advanced-single-region', github.ref_name) || matrix.provider == 'openshift' && 'advanced-features-openshift' || format('advanced-features-{0}-{1}-{2}', github.run_id, github.job, matrix.provider) }}
+      group: ${{ matrix.provider == 'azure' && format('helm-charts-azure-e2e-{0}-advanced-single-region', github.ref_name) || matrix.provider == 'openshift' && format('advanced-features-openshift-{0}', matrix.openshift_version) || format('advanced-features-{0}-{1}-{2}', github.run_id, github.job, matrix.provider) }}
       cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
     env:
       GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      OPENSHIFT_VERSION: ${{ matrix.openshift_version }}
     steps:
       - uses: actions/checkout@v4
       - name: Setup Go
@@ -154,11 +164,12 @@ jobs:
           TMPDIR: ${{ runner.temp }}
           OPENSHIFT_DEBUG_DIR: ${{ runner.temp }}/openshift-debug
           OPENSHIFT_CLEANUP_GCS_URI: gs://${{ secrets.GCP_PROJECT_ID }}-openshift-ci-debug/cleanup
-          OPENSHIFT_DEBUG_GCS_URI: gs://${{ secrets.GCP_PROJECT_ID }}-openshift-ci-debug/${{ github.run_id }}/${{ github.run_attempt }}/single-region
+          OPENSHIFT_DEBUG_GCS_URI: gs://${{ secrets.GCP_PROJECT_ID }}-openshift-ci-debug/${{ github.run_id }}/${{ github.run_attempt }}/single-region-${{ matrix.openshift_version }}
           OPENSHIFT_BASE_DOMAIN: ${{ secrets.OPENSHIFT_BASE_DOMAIN }}
           OPENSHIFT_PULL_SECRET: ${{ secrets.OPENSHIFT_PULL_SECRET }}
           OPENSHIFT_ENABLE_SUBMARINER: "false"
           OPENSHIFT_SKIP_TEARDOWN: "false"
+          E2E_ADVANCED_SINGLE_REGION_TEST_TIMEOUT: 120m
         run: |
           set -euo pipefail
 
@@ -203,7 +214,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: advanced-single-region-results-${{ matrix.provider }}
+          name: advanced-single-region-results-${{ matrix.provider }}${{ matrix.openshift_version && format('-{0}', matrix.openshift_version) }}
           if-no-files-found: ignore
           include-hidden-files: true
           path: |
@@ -215,7 +226,7 @@ jobs:
         if: ${{ always() && env.E2E_DEBUG == 'true' }}
         uses: actions/upload-artifact@v4
         with:
-          name: advanced-single-region-debug-${{ matrix.provider }}
+          name: advanced-single-region-debug-${{ matrix.provider }}${{ matrix.openshift_version && format('-{0}', matrix.openshift_version) }}
           if-no-files-found: ignore
           include-hidden-files: true
           path: |
@@ -230,7 +241,7 @@ jobs:
           GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           OPENSHIFT_DEBUG_DIR: ${{ runner.temp }}/openshift-debug
           OPENSHIFT_CLEANUP_GCS_URI: gs://${{ secrets.GCP_PROJECT_ID }}-openshift-ci-debug/cleanup
-          OPENSHIFT_DEBUG_GCS_URI: gs://${{ secrets.GCP_PROJECT_ID }}-openshift-ci-debug/${{ github.run_id }}/${{ github.run_attempt }}/single-region
+          OPENSHIFT_DEBUG_GCS_URI: gs://${{ secrets.GCP_PROJECT_ID }}-openshift-ci-debug/${{ github.run_id }}/${{ github.run_attempt }}/single-region-${{ matrix.openshift_version }}
           OPENSHIFT_BASE_DOMAIN: ${{ secrets.OPENSHIFT_BASE_DOMAIN }}
           OPENSHIFT_SKIP_TEARDOWN: "false"
         run: |
@@ -256,16 +267,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        provider: [k3d, kind, gcp, openshift, azure]
+        provider: [k3d, kind, gcp, azure]
+        include:
+          - provider: openshift
+            openshift_version: "4.22.27"
     timeout-minutes: 420
     concurrency:
-      group: ${{ matrix.provider == 'azure' && format('helm-charts-azure-e2e-{0}-advanced-multi-region', github.ref_name) || matrix.provider == 'openshift' && 'advanced-features-openshift' || format('advanced-features-{0}-{1}-{2}', github.run_id, github.job, matrix.provider) }}
+      group: ${{ matrix.provider == 'azure' && format('helm-charts-azure-e2e-{0}-advanced-multi-region', github.ref_name) || matrix.provider == 'openshift' && format('advanced-features-openshift-{0}', matrix.openshift_version) || format('advanced-features-{0}-{1}-{2}', github.run_id, github.job, matrix.provider) }}
       cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
     env:
       GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      OPENSHIFT_VERSION: ${{ matrix.openshift_version }}
     steps:
       - uses: actions/checkout@v4
       - name: Setup Go

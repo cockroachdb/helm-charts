@@ -1,0 +1,72 @@
+package infra
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/cockroachdb/helm-charts/tests/e2e/operator"
+	"github.com/gruntwork-io/terratest/modules/k8s"
+	"github.com/gruntwork-io/terratest/modules/shell"
+	"github.com/stretchr/testify/require"
+	"k8s.io/client-go/tools/clientcmd"
+)
+
+const (
+	envOpenShiftOperatorBundleImage = "OPENSHIFT_OPERATOR_BUNDLE_IMAGE"
+	openShiftOperatorPackage        = "cockroachdb-operator-v2"
+)
+
+// OpenShiftOperatorBundleImage returns the operator bundle to test. It is empty
+// when the operator should come from the Helm chart.
+func OpenShiftOperatorBundleImage() string {
+	return strings.TrimSpace(os.Getenv(envOpenShiftOperatorBundleImage))
+}
+
+// InstallOperatorBundle installs the operator through OLM. It takes the bundle
+// image directly, so a bundle can be tested before it is in OperatorHub.
+func InstallOperatorBundle(t *testing.T, kubectlOptions *k8s.KubectlOptions, image string) {
+	t.Helper()
+	require.NoError(t, runOperatorSDK(t, kubectlOptions, "run", "bundle", image,
+		"--security-context-config=restricted", "--timeout=10m"))
+	operator.WaitForCockroachDBOperator(t, kubectlOptions)
+}
+
+// UninstallOperatorBundleE removes the operator and its CRDs. OLM doesn't know
+// the webhooks that the operator creates itself, so delete them too.
+func UninstallOperatorBundleE(t *testing.T, kubectlOptions *k8s.KubectlOptions) error {
+	t.Helper()
+	if err := runOperatorSDK(t, kubectlOptions, "cleanup", openShiftOperatorPackage, "--timeout=5m"); err != nil {
+		return err
+	}
+	return DeleteOperatorWebhooksE(t, kubectlOptions, "")
+}
+
+// DeleteOperatorWebhooksE deletes the webhooks an uninstalled operator leaves
+// behind. The suffix is "-<namespace>" for an operator with watchNamespaces.
+func DeleteOperatorWebhooksE(t *testing.T, kubectlOptions *k8s.KubectlOptions, suffix string) error {
+	t.Helper()
+	return k8s.RunKubectlE(t, kubectlOptions, "delete", "--ignore-not-found=true",
+		"validatingwebhookconfiguration/cockroach-webhook-config"+suffix,
+		"mutatingwebhookconfiguration/cockroach-mutating-webhook-config"+suffix)
+}
+
+// runOperatorSDK runs operator-sdk against the context of kubectlOptions. The
+// tool has no context flag, so give it a kubeconfig with that context selected.
+func runOperatorSDK(t *testing.T, kubectlOptions *k8s.KubectlOptions, args ...string) error {
+	t.Helper()
+	config, err := clientcmd.LoadFromFile(kubectlOptions.ConfigPath)
+	if err != nil {
+		return err
+	}
+	config.CurrentContext = kubectlOptions.ContextName
+	kubeConfigPath := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := clientcmd.WriteToFile(*config, kubeConfigPath); err != nil {
+		return err
+	}
+	return shell.RunCommandE(t, shell.Command{
+		Command: "operator-sdk",
+		Args:    append(args, "--kubeconfig="+kubeConfigPath, "--namespace="+kubectlOptions.Namespace),
+	})
+}

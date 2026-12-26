@@ -46,7 +46,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/4.17.16/openshift-install-linux.tar.gz -o "${RUNNER_TEMP}/openshift-install.tar.gz"
+          curl -fsSL https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/5.0.6/openshift-install-linux.tar.gz -o "${RUNNER_TEMP}/openshift-install.tar.gz"
           mkdir -p "${RUNNER_TEMP}/openshift-bin"
           tar -xzf "${RUNNER_TEMP}/openshift-install.tar.gz" -C "${RUNNER_TEMP}/openshift-bin" openshift-install
           echo "${RUNNER_TEMP}/openshift-bin" >> "${GITHUB_PATH}"

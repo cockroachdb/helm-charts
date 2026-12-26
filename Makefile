@@ -14,6 +14,7 @@ ifeq ($(UNAME_S),Linux)
   OPM_TAR ?= https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/latest-4.8/opm-linux-4.8.57.tar.gz
   OPM_BIN ?= opm
   SUBCTL_BIN ?= https://github.com/submariner-io/releases/releases/download/$(SUBCTL_VERSION)/subctl-$(SUBCTL_VERSION)-linux-amd64.tar.xz
+  OPERATOR_SDK_BIN ?= https://github.com/operator-framework/operator-sdk/releases/download/$(OPERATOR_SDK_VERSION)/operator-sdk_linux_amd64
 endif
 ifeq ($(UNAME_S),Darwin)
   COCKROACH_BIN ?= https://binaries.cockroachdb.com/cockroach-v26.2.1.darwin-10.9-amd64.tgz
@@ -26,6 +27,7 @@ ifeq ($(UNAME_S),Darwin)
   OPM_TAR ?= https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/latest-4.8/opm-mac-4.8.57.tar.gz
   OPM_BIN ?= darwin-amd64-opm
   SUBCTL_BIN ?= https://github.com/submariner-io/releases/releases/download/$(SUBCTL_VERSION)/subctl-$(SUBCTL_VERSION)-darwin-arm64.tar.xz
+  OPERATOR_SDK_BIN ?= https://github.com/operator-framework/operator-sdk/releases/download/$(OPERATOR_SDK_VERSION)/operator-sdk_darwin_arm64
 endif
 
 K3D_CLUSTER ?= chart-testing
@@ -36,6 +38,7 @@ LOCAL_REGISTRY ?= "localhost:5000"
 MULTI_REGION_NODE_SIZE ?= 3
 REGIONS ?= 3
 SUBCTL_VERSION ?= v0.24.0
+OPERATOR_SDK_VERSION ?= v1.42.3
 E2E_SINGLE_REGION_TEST_TIMEOUT ?= 90m
 E2E_MULTI_REGION_TEST_TIMEOUT ?= 90m
 E2E_ADVANCED_SINGLE_REGION_TEST_TIMEOUT ?= 90m
@@ -152,6 +155,10 @@ test/e2e/%: bin/cockroach bin/kubectl bin/helm build/self-signer test/cluster/up
 
 ifeq ($(PROVIDER),openshift)
 MULTI_REGION_PROVIDER_DEPS := bin/subctl
+# operator-sdk installs the operator from its OLM bundle instead of the Helm chart.
+ifneq ($(OPENSHIFT_OPERATOR_BUNDLE_IMAGE),)
+OPERATOR_BUNDLE_DEPS := bin/operator-sdk
+endif
 endif
 
 test/e2e/multi-region: bin/cockroach bin/kubectl bin/helm  build/self-signer bin/k3d bin/kind $(MULTI_REGION_PROVIDER_DEPS)
@@ -184,10 +191,10 @@ test/single-cluster/up: bin/k3d bin/kubectl
 test/multi-cluster/down: bin/k3d
 	 ./tests/k3d/dev-multi-cluster.sh down
 
-test/nightly-e2e/advanced/single-region: bin/cockroach bin/kubectl bin/helm build/self-signer bin/kind
+test/nightly-e2e/advanced/single-region: bin/cockroach bin/kubectl bin/helm build/self-signer bin/kind $(OPERATOR_BUNDLE_DEPS)
 	@PATH="$(PWD)/bin:${PATH}" PROVIDER=$${PROVIDER:-kind} TEST_ADVANCED_FEATURES=true go test -timeout $(E2E_ADVANCED_SINGLE_REGION_TEST_TIMEOUT) -v -test.run TestOperatorInSingleRegion ./tests/e2e/operator/singleRegion/... || (echo "Advanced single-region tests failed with exit code $$?" && exit 1)
 
-test/nightly-e2e/advanced/multi-region: bin/cockroach bin/kubectl bin/helm build/self-signer bin/kind $(MULTI_REGION_PROVIDER_DEPS)
+test/nightly-e2e/advanced/multi-region: bin/cockroach bin/kubectl bin/helm build/self-signer bin/kind $(MULTI_REGION_PROVIDER_DEPS) $(OPERATOR_BUNDLE_DEPS)
 	@PATH="$(PWD)/bin:${PATH}" PROVIDER=$${PROVIDER:-kind} TEST_ADVANCED_FEATURES=true go test -timeout $(E2E_ADVANCED_MULTI_REGION_TEST_TIMEOUT) -v -test.run TestOperatorInMultiRegion ./tests/e2e/operator/multiRegion/... || (echo "Advanced multi-region tests failed with exit code $$?" && exit 1)
 
 
@@ -241,6 +248,11 @@ bin/subctl: ## install subctl
 	@mkdir -p bin
 	@curl -L $(SUBCTL_BIN) | tar -xJf - -C bin/ --strip-components 1 subctl-$(SUBCTL_VERSION)/subctl
 	@chmod +x bin/subctl
+
+bin/operator-sdk: ## install operator-sdk
+	@mkdir -p bin
+	@curl -fLo bin/operator-sdk $(OPERATOR_SDK_BIN)
+	@chmod +x bin/operator-sdk
 
 bin/kind: ## install kind
 	@mkdir -p bin
