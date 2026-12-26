@@ -122,6 +122,7 @@ func TestAutoMigration(t *testing.T) {
 	t.Run("operator stop and resume", testOperatorAutoStopResume)
 	t.Run("operator rollback", testOperatorAutoRollback)
 	t.Run("helm cert-manager migration", testHelmAutoCertManagerMigration)
+	t.Run("helm provided certificates from cert-manager", testHelmAutoProvidedCertManagerCertificates)
 }
 
 // testHelmAutoForwardMigration installs a Helm StatefulSet cluster, runs the full
@@ -190,6 +191,12 @@ func testHelmAutoForwardMigrationWithValues(
 	waitForCrdbNodeCount(t, kubectlOptions, stsName, crdbCluster.DesiredNodes, 20*time.Minute)
 
 	waitForSettledFinalization(t, kubectlOptions, stsName)
+	requireMigrationEvent(t, kubectlOptions, stsName, "MigrationSummary",
+		"Certificates: self-signed", "tiers region, zone (resolved by each pod)")
+	requireNoMigrationEvents(t, kubectlOptions, stsName, "WebhookCheckSkipped", "LocalityUnknown")
+	requireSourcePodsDrained(t, kubectlOptions, stsName, crdbCluster.DesiredNodes)
+	sourceTiers := []string{"region=" + cloudRegion, "zone=zone-a"}
+	requireNodeLocalities(t, kubectlOptions, stsName, crdbCluster.DesiredNodes, sourceTiers...)
 	requireMigrationSourceResourcesPreserved(t, kubectlOptions, sourceResources)
 	requireSharedListenerReplacement(t, kubectlOptions, stsName, sourceValues["conf.cluster-name"], sourceValues["conf.disable-cluster-name-verification"] == "true")
 	requirePublicServicePreserved(t, kubectlOptions, publicService)
@@ -208,6 +215,7 @@ func testHelmAutoForwardMigrationWithValues(
 	requireMigrationSourceRBACPreserved(t, kubectlOptions, sourceResources)
 	requireHelmSourceFieldsPreserved(t, kubectlOptions, stsName)
 	requireSourceIdentity(t, kubectlOptions, stsName, sourceIdentity)
+	requireNodeLocalities(t, kubectlOptions, stsName, crdbCluster.DesiredNodes, sourceTiers...)
 
 	// Validate data survived migration.
 	crdbCluster.ClientSecret = fmt.Sprintf("%s-client-secret", stsName)
@@ -239,6 +247,7 @@ func testHelmAutoForwardMigrationWithValues(
 	require.Equal(t, "grpc", sharedPorts[0].TargetPort.String())
 	requireHelmSourceFieldsPreserved(t, kubectlOptions, stsName)
 	requireSourceIdentity(t, kubectlOptions, stsName, sourceIdentity)
+	requireNodeLocalities(t, kubectlOptions, stsName, crdbCluster.DesiredNodes, sourceTiers...)
 	testutil.RequireCRDBToFunction(t, crdbCluster, true)
 	requirePublicServiceSQL(t, kubectlOptions, crdbCluster, publicService)
 	requireMigrationPVCsPreserved(t, kubectlOptions, originalPVCs)
@@ -292,6 +301,7 @@ func testHelmAutoStopResume(t *testing.T) {
 	k8s.RunKubectl(t, kubectlOptions, "label", "sts", stsName, "crdb.io/migrate=stop", "--overwrite")
 	waitForMigrationPhase(t, kubectlOptions, stsName, phaseStopped, 2*time.Minute)
 	waitForSTSMigrationLabel(t, kubectlOptions, stsName, migrateLabelStopped, 2*time.Minute)
+	requireAllMembersWhileStopped(t, kubectlOptions, stsName, crdbCluster.DesiredNodes)
 
 	// Cluster must remain functional while paused.
 	crdbCluster.ClientSecret = fmt.Sprintf("%s-client-secret", stsName)
@@ -384,6 +394,8 @@ func testHelmAutoRollbackFromPhase(
 	waitForCrdbNodeCount(t, kubectlOptions, stsName, 0, 5*time.Minute)
 
 	requireRollbackArtifactsRemoved(t, kubectlOptions, stsName, false)
+	requireJSONPathEquals(t, kubectlOptions, "sts", stsName,
+		"{.metadata.annotations.crdb\\.cockroachlabs\\.com/migration-source-locality}", "")
 	requireMigrationSourceResourcesPreserved(t, kubectlOptions, sourceResources)
 	requireJSONPathEquals(t, kubectlOptions, "sts", stsName, "{.metadata.labels.crdb\\.io/migrate}", "")
 
@@ -553,18 +565,31 @@ func testOperatorAutoForwardMigrationWithTLSSecrets(t *testing.T, nodeSecret, cl
 	// Step 4: Start migration.
 	k8s.RunKubectl(t, kubectlOptions, "label", v1beta1CrdbClusterResource, clusterName, "crdb.io/migrate=start")
 	requireMigrationWaitsForSkipReconcile(t, kubectlOptions, clusterName, crdbCluster.DesiredNodes)
+	if !customTLS {
+		requireMigrationWaitsForExactWebhooks(t, kubectlOptions, clusterName)
+	}
 	k8s.RunKubectl(t, kubectlOptions, "label", v1alpha1CrdbClusterResource, clusterName, "crdb.io/skip-reconcile=true", "--overwrite")
 
 	waitForMigrationPhase(t, kubectlOptions, clusterName, phaseCertMigration, 5*time.Minute)
 	waitForMigrationPhase(t, kubectlOptions, clusterName, phasePodMigration, 10*time.Minute)
 	waitForCrdbNodeCount(t, kubectlOptions, clusterName, crdbCluster.DesiredNodes, 20*time.Minute)
 	waitForSettledFinalization(t, kubectlOptions, clusterName)
+	requireMigrationEvent(t, kubectlOptions, clusterName, "MigrationSummary",
+		"Locality: none", "with keys logging.yaml")
+	requireNoMigrationEvents(t, kubectlOptions, clusterName, "WebhookCheckSkipped", "TemplateFlagsDiffer")
+	requireSourcePodsDrained(t, kubectlOptions, clusterName, crdbCluster.DesiredNodes)
+
+	// The source has no --locality, so the nodes get one at handoff. Follow the
+	// guide to keep the plain node label values.
+	k8s.RunKubectl(t, kubectlOptions, "patch", v1beta1CrdbClusterResource, clusterName, "--type=merge",
+		"-p", `{"spec":{"template":{"spec":{"noCloudPrefixedLocalities":true}}}}`)
 
 	// Per the migration docs, the source StatefulSet must be deleted to move
 	// from Finalization to Complete.
 	deleteStatefulSetAndWaitGone(t, kubectlOptions, clusterName, 3*time.Minute)
 	waitForMigrationPhase(t, kubectlOptions, clusterName, phaseComplete, 3*time.Minute)
 	requireMigrationComplete(t, kubectlOptions, clusterName)
+	requireNodeLocalities(t, kubectlOptions, clusterName, crdbCluster.DesiredNodes, "region="+cloudRegion)
 	requireNoLegacyV1Alpha1ManagedFields(t, kubectlOptions, clusterName)
 	requireOperatorSourceFieldsPreserved(t, kubectlOptions, clusterName)
 	requireSourceIdentity(t, kubectlOptions, clusterName, sourceIdentity)
@@ -596,6 +621,7 @@ func testOperatorAutoForwardMigrationWithTLSSecrets(t *testing.T, nodeSecret, cl
 	// Adopt the migrated cluster into the CockroachDB Helm chart with values
 	// generated from the live migrated v1beta1 resources.
 	adoptIntoCockroachDBHelmChart(t, kubectlOptions, clusterName, clusterName, ns, valuesFile)
+	requireNodeLocalities(t, kubectlOptions, clusterName, crdbCluster.DesiredNodes, "region="+cloudRegion)
 	requireOperatorSourceFieldsPreserved(t, kubectlOptions, clusterName)
 	requireSourceIdentity(t, kubectlOptions, clusterName, sourceIdentity)
 	testutil.RequireCRDBToFunction(t, crdbCluster, true)
@@ -660,6 +686,7 @@ func testOperatorAutoStopResume(t *testing.T) {
 	// Stop.
 	k8s.RunKubectl(t, kubectlOptions, "label", v1alpha1CrdbClusterResource, clusterName, "crdb.io/migrate=stop", "--overwrite")
 	waitForMigrationPhase(t, kubectlOptions, clusterName, phaseStopped, 2*time.Minute)
+	requireAllMembersWhileStopped(t, kubectlOptions, clusterName, crdbCluster.DesiredNodes)
 
 	// Cluster must be functional while stopped.
 	crdbCluster.ClientSecret = fmt.Sprintf("%s-client-secret", clusterName)
@@ -774,12 +801,8 @@ func testOperatorAutoRollback(t *testing.T) {
 			"{.metadata.labels.crdb\\.io/"+label+"}", "")
 	}
 
-	// Assert logging ConfigMap key was reverted to logging.yaml on rollback.
-	logConfigData, err := k8s.RunKubectlAndGetOutputE(t, kubectlOptions,
-		"get", "configmap", "logging-config", "-o", "jsonpath={.data}")
-	require.NoError(t, err)
-	require.Contains(t, logConfigData, "logging.yaml",
-		"logging ConfigMap key should revert to logging.yaml after rollback")
+	// Rollback leaves both keys, and the restored pods read the original one.
+	requireLogConfigKeysMatch(t, kubectlOptions)
 
 	// Cluster must be healthy after rollback with public operator in control.
 	testutil.RequireClusterToBeReadyEventuallyTimeout(t, crdbCluster, 300*time.Second)
@@ -880,9 +903,15 @@ func testHelmAutoCertManagerMigration(t *testing.T) {
 
 	installMigrationOperator(t, kubectlOptions, ns)
 
+	// Pause issuance. Migration must report a wait, not an error, and go on afterwards.
+	k8s.RunKubectl(t, certManagerK8sOptions, "scale", "deployment/cert-manager", "--replicas=0")
 	k8s.RunKubectl(t, kubectlOptions, "label", "sts", stsName, "crdb.io/migrate=start")
 
 	waitForMigrationPhase(t, kubectlOptions, stsName, phaseCertMigration, 5*time.Minute)
+	requireMigrationMessageEventually(t, kubectlOptions, stsName, "waiting for cert-manager Certificate")
+	requireJSONPathEquals(t, kubectlOptions, v1beta1CrdbClusterResource, stsName, "{.status.migration.lastError}", "")
+	requireMigrationEvent(t, kubectlOptions, stsName, "MigrationSummary", "Certificates: cert-manager")
+	k8s.RunKubectl(t, certManagerK8sOptions, "scale", "deployment/cert-manager", "--replicas=1")
 
 	// Verify cert-manager-managed secret names are preserved on the migrated cluster.
 	requireJSONPathEquals(t, kubectlOptions, v1beta1CrdbClusterResource, stsName,
@@ -1168,7 +1197,7 @@ func installPublicOperatorSourceCluster(
 	// Priority class is cluster-scoped; ignore the error if it already exists.
 	_ = k8s.RunKubectlE(t, kubectlOptions, "create", "priorityclass", priorityClass, "--value", "500000000")
 
-	// Logging config: migration must rename key logging.yaml → logs.yaml.
+	// Logging config: migration must copy the logging.yaml key to logs.yaml.
 	createLoggingConfig(t, k8sClient, logConfigName, namespace)
 
 	crdbCluster := testutil.CockroachCluster{
@@ -1979,13 +2008,7 @@ func requireOperatorSourceFieldsPreserved(
 	requireJSONPathEquals(t, kubectlOptions, "crdbnode", fmt.Sprintf("%s-0", clusterName),
 		"{.spec.podTemplate.spec.containers[0].resources.requests.cpu}", "200m")
 
-	logConfigData, err := k8s.RunKubectlAndGetOutputE(t, kubectlOptions,
-		"get", "configmap", "logging-config", "-o", "jsonpath={.data}")
-	require.NoError(t, err)
-	require.Contains(t, logConfigData, "logs.yaml",
-		"logging ConfigMap should use logs.yaml key after migration")
-	require.NotContains(t, logConfigData, "logging.yaml",
-		"logging ConfigMap should no longer have logging.yaml key after migration")
+	requireLogConfigKeysMatch(t, kubectlOptions)
 }
 
 func requireJSONPathEquals(

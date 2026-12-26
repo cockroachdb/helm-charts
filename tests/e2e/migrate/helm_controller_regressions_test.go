@@ -596,6 +596,7 @@ func testHelmAutoProvidedCertificates(t *testing.T, tlsLayout, sighup bool) {
 	} else {
 		waitForCrdbNodeCount(t, options, name, cluster.DesiredNodes, 20*time.Minute)
 		waitForSettledFinalization(t, options, name)
+		requireSourcePodsDrained(t, options, name, cluster.DesiredNodes)
 		requirePublicServicePreserved(t, options, service)
 		requirePublicServiceSQL(t, options, cluster, service)
 		deleteStatefulSetAndWaitGone(t, options, name, 3*time.Minute)
@@ -636,4 +637,91 @@ func testHelmAutoProvidedCertificates(t *testing.T, tlsLayout, sighup bool) {
 	}
 	requireMigrationPVCsPreserved(t, options, claims)
 	requirePublicServiceSQL(t, options, cluster, service)
+}
+
+// testHelmAutoProvidedCertManagerCertificates migrates a source whose provided TLS
+// Secrets come from Certificates the user named. Migration has to find them through
+// the Secrets, add the join names and leave issuance to cert-manager.
+func testHelmAutoProvidedCertManagerCertificates(t *testing.T) {
+	const nodeCertificate, clientCertificate = "team-node-tls", "team-root-tls"
+	ns := "cockroach" + strings.ToLower(random.UniqueId())
+	options := migrationKubectlOptions(ns)
+	certManagerOptions := migrationKubectlOptions(testutil.CertManagerNamespace)
+	name := releaseName + "-cockroachdb"
+
+	cleanupPublicOperatorResources(t)
+	testutil.InstallCertManager(t, certManagerOptions)
+	defer func() {
+		testutil.DeleteCertManager(t, certManagerOptions)
+		k8s.DeleteNamespace(t, certManagerOptions, testutil.CertManagerNamespace)
+	}()
+	defer func() {
+		testutil.CaptureFailureArtifacts(t, options)
+		_ = helm.DeleteE(t, &helm.Options{KubectlOptions: options}, releaseName, true)
+		_ = k8s.RunKubectlE(t, options, "delete", "crdbclusters.crdb.cockroachlabs.com", "--all", "--ignore-not-found", "--timeout=60s")
+		waitForClusterResourcesGone(t, options)
+		uninstallMigrationOperator(t, options)
+		k8s.DeleteNamespace(t, options, ns)
+	}()
+
+	k8s.CreateNamespace(t, options, ns)
+	testutil.CreateSelfSignedIssuer(t, options, ns)
+	testutil.CreateSelfSignedCertificate(t, options, ns)
+	testutil.CreateCAIssuer(t, options, ns)
+	createCockroachCertificate(t, options, nodeCertificate, "node", "localhost",
+		name+"-public", name+"-public."+ns, name+"-public."+ns+".svc.cluster.local",
+		"*."+name, "*."+name+"."+ns, "*."+name+"."+ns+".svc.cluster.local", "migration.example.test")
+	createCockroachCertificate(t, options, clientCertificate, "root")
+	k8s.RunKubectl(t, options, "wait", "--for=condition=Ready", "--timeout=3m",
+		"certificates.cert-manager.io/"+nodeCertificate, "certificates.cert-manager.io/"+clientCertificate)
+
+	_, cluster := installHelmSourceCluster(t, options, ns, map[string]string{
+		"tls.certs.selfSigner.enabled": "false", "tls.certs.provided": "true", "tls.certs.tlsSecret": "true",
+		"tls.certs.caSecret": testutil.CASecretName, "tls.certs.nodeSecret": nodeCertificate,
+		"tls.certs.clientRootSecret": clientCertificate,
+	})
+	cluster.CaSecret, cluster.NodeSecret, cluster.ClientSecret = testutil.CASecretName, nodeCertificate, clientCertificate
+	testutil.RequireCRDBClusterToBeReadyEventuallyTimeout(t, options, cluster, 10*time.Minute)
+	testutil.RequireCRDBToFunction(t, cluster, false)
+	service := snapshotPublicSQLService(t, options, name)
+
+	installMigrationOperator(t, options, ns)
+	k8s.RunKubectl(t, options, "label", "sts", name, "crdb.io/migrate=start")
+	waitForCrdbNodeCount(t, options, name, cluster.DesiredNodes, 20*time.Minute)
+	waitForSettledFinalization(t, options, name)
+	requireMigrationEvent(t, options, name, "MigrationSummary", "Certificates: cert-manager", nodeCertificate, clientCertificate)
+	deleteStatefulSetAndWaitGone(t, options, name, 3*time.Minute)
+	waitForMigrationPhase(t, options, name, phaseComplete, 3*time.Minute)
+	requireMigrationComplete(t, options, name)
+
+	joinDNS := name + "-join." + ns + ".svc.cluster.local"
+	require.Contains(t, getMigrationCertificateSpec(t, options, nodeCertificate)["dnsNames"], joinDNS)
+	requireNodeCertificateNames(t, options, nodeCertificate, "migration.example.test", joinDNS)
+	requireExternalCertificateReferences(t, options, name, cluster)
+	_, err := k8s.GetSecretE(t, options, name+"-node-secret")
+	require.True(t, apierrors.IsNotFound(err), "migration must not sign its own node certificate: %v", err)
+	testutil.RequireCRDBToFunction(t, cluster, true)
+	requirePublicServiceSQL(t, options, cluster, service)
+}
+
+// createCockroachCertificate requests a certificate from the test CA, stored in a
+// Secret of the same name.
+func createCockroachCertificate(t *testing.T, options *k8s.KubectlOptions, name, commonName string, dnsNames ...string) {
+	t.Helper()
+	spec := map[string]interface{}{
+		"commonName": commonName,
+		"subject":    map[string]interface{}{"organizations": []string{"Cockroach"}},
+		"usages":     []string{"digital signature", "key encipherment", "server auth", "client auth"},
+		"secretName": name,
+		"issuerRef":  map[string]interface{}{"name": testutil.CAIssuerName, "kind": "Issuer", "group": "cert-manager.io"},
+	}
+	if len(dnsNames) > 0 {
+		spec["dnsNames"] = dnsNames
+	}
+	manifest, err := json.Marshal(map[string]interface{}{
+		"apiVersion": "cert-manager.io/v1", "kind": "Certificate",
+		"metadata": map[string]interface{}{"name": name}, "spec": spec,
+	})
+	require.NoError(t, err)
+	k8s.KubectlApplyFromString(t, options, string(manifest))
 }
