@@ -192,6 +192,19 @@ rules:
       - get
       - list
       - watch
+  # The operator checks for an EndpointSlice on every new or changed CrdbNode.
+  - apiGroups:
+      - discovery.k8s.io
+    resources:
+      - endpointslices
+    verbs:
+      - create
+      - delete
+      - get
+      - list
+      - patch
+      - update
+      - watch
   - apiGroups:
       - batch
     resources:
@@ -268,8 +281,9 @@ rules:
       - list
       - patch
       - watch
-  # Webhook configuration: "create" cannot be scoped to resourceNames (K8s limitation),
-  # so it is granted broadly. Get/patch/delete are restricted to this operator's own
+  # Webhook configuration: "create" and "list" cannot be scoped to resourceNames (K8s
+  # limitation), so they are granted broadly. Migration lists them to check the legacy
+  # operator's matchPolicy. Get/patch/delete are restricted to this operator's own
   # webhook configs only. Delete is needed for cleanup on graceful shutdown.
   - apiGroups:
       - admissionregistration.k8s.io
@@ -278,6 +292,7 @@ rules:
       - mutatingwebhookconfigurations
     verbs:
       - create
+      - list
   - apiGroups:
       - admissionregistration.k8s.io
     resources:

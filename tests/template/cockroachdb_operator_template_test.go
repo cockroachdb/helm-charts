@@ -136,6 +136,26 @@ func TestOperatorClusterScopedMode(t *testing.T) {
 	require.ElementsMatch(t, []string{"get", "patch", "delete"}, rule.Verbs)
 }
 
+// TestOperatorUnscopedPermissions checks rules the operator needs across the cluster.
+func TestOperatorUnscopedPermissions(t *testing.T) {
+	t.Parallel()
+
+	res := renderOperatorResources(t, &helm.Options{
+		KubectlOptions: k8s.NewKubectlOptions("", "", "cockroach-ns"),
+	})
+
+	require.Contains(t, res.ClusterRole.Rules, rbacv1.PolicyRule{
+		APIGroups: []string{"discovery.k8s.io"},
+		Resources: []string{"endpointslices"},
+		Verbs:     []string{"create", "delete", "get", "list", "patch", "update", "watch"},
+	})
+	require.Contains(t, res.ClusterRole.Rules, rbacv1.PolicyRule{
+		APIGroups: []string{"admissionregistration.k8s.io"},
+		Resources: []string{"validatingwebhookconfigurations", "mutatingwebhookconfigurations"},
+		Verbs:     []string{"create", "list"},
+	})
+}
+
 // TestOperatorNamespaceScopedMode tests that with watchNamespaces set, cluster scoped resources
 // include the release namespace suffix, WATCH_NAMESPACE is set, and the webhook rule
 // covers both the global and namespace suffixed webhook names.
