@@ -98,6 +98,11 @@ func (o *PublicOperator) InstallOperator(t *testing.T) {
 
 	k8s.WaitUntilServiceAvailable(t, kubectlOptions, OperatorServiceName, 10, 10*time.Second)
 	testutil.RequireServiceEndpointsAvailable(t, kubectlOptions, OperatorServiceName, 2*time.Minute)
+	o.CreateCluster(t)
+}
+
+// CreateCluster creates the v1alpha1 cluster once the public operator is running.
+func (o *PublicOperator) CreateCluster(t *testing.T) {
 	t.Log("Installing crdbcluster custom resource")
 	clusterKubectlOptions := o.kubectlOptions(o.Namespace)
 	if _, err := k8s.GetNamespaceE(t, clusterKubectlOptions, o.Namespace); err != nil && apierrors.IsNotFound(err) {

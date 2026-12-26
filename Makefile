@@ -185,6 +185,10 @@ test/e2e/manual-migrate: bin/cockroach bin/kubectl bin/helm bin/migration-helper
 	$(MAKE) test/cluster/down; \
 	exit $${EXIT_CODE:-0}
 
+# Creates an OpenShift cluster unless OPENSHIFT_REUSE_CONTEXTS or OPENSHIFT_REUSE_KUBECONFIG is set.
+test/e2e/openshift-bundle-migrate: bin/cockroach bin/kubectl bin/helm bin/operator-sdk ## migrate from the legacy OperatorHub operator to OPENSHIFT_OPERATOR_BUNDLE_IMAGE
+	@PATH="$(PWD)/bin:${PATH}" PROVIDER=openshift go test -timeout 3h -v -test.run '^TestOpenShiftBundleMigration$$' ./tests/e2e/migrate/...
+
 test/single-cluster/up: bin/k3d bin/kubectl
 	 PATH="$(PWD)/bin:${PATH}" ./tests/k3d/dev-multi-cluster.sh up --name "$(K3D_CLUSTER)" --nodes $(MULTI_REGION_NODE_SIZE) --clusters 1 $(if $(version),--version "$(version)")
 
