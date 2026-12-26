@@ -15,6 +15,32 @@ available for rollback. Before starting, review
 [resources to preserve before Helm adoption](controller_migration.md#resources-to-preserve-before-helm-adoption).
 The same-release upgrade can delete source resources that the new chart does not render.
 
+## Limits of the migration helper
+
+The helper doesn't make the checks that the controller makes. See the
+[compatibility table](controller_migration.md#compatibility) for what can be migrated, and check
+these points yourself:
+
+- **Start flags.** The helper drops `--log`, `--log-dir` and the other `--log-*` flags. It also can't
+  carry over a flag that runs a command, such as `--locality=$(curl ...)`. Review `startFlags` in
+  each `crdbnode-*.yaml` before you apply it, not only in `values.yaml`. If you use such flags, the
+  controller migration is the better choice.
+- **Locality.** The helper turns the tiers of `--locality` into Kubernetes node label names. Each tier
+  needs a node label with exactly that name. Otherwise, edit the generated files.
+- **Locality after adoption.** The nodes get `region` and `zone` with a `<cloudProvider>-` prefix and
+  restart once, unless `--locality` stays in `startFlags.upsert`. Set
+  `cockroachdb.crdbCluster.noCloudPrefixedLocalities` to `true` to leave the prefix out.
+- **cert-manager.** The helper recognizes only Certificates called `<name>-node` and
+  `<name>-root-client`. If yours have other names, don't run `migrate-certs`. Add the
+  [join names](controller_migration.md#before-you-begin) to your node Certificate instead.
+- **WAL failover.** The path in `--wal-failover` has to be the mount path of the failover volume. Check
+  `walFailoverSpec.path` in the generated files.
+- **Physical cluster replication.** Migrate the primary and the standby separately. See
+  [physical cluster replication](controller_migration.md#physical-cluster-replication).
+- **Legacy operator in the same Kubernetes cluster.** Its webhooks have to use `matchPolicy: Exact`
+  before you apply the CrdbCluster. See
+  [how to set it](../operator/controller_migration.md#how-webhook-isolation-works).
+
 ## Insecure clusters
 
 Keep the source TLS mode throughout migration and adoption. For insecure clusters, the
@@ -157,6 +183,13 @@ helm upgrade --install crdb-operator ./cockroachdb-operator/charts/operator \
   --wait
 ```
 
+Before the first scale-down, run the health check below as well, and save the locality of every node:
+
+```bash
+kubectl exec $STS_NAME-0 -n $NAMESPACE -c db -- \
+  sh -c 'tr "\0" "\n" < /proc/1/cmdline' | grep -A1 -e '--locality'
+```
+
 For each CockroachDB pod, scale the StatefulSet down by one replica. For example, first scale a
 three-node StatefulSet down to two replicas:
 
@@ -173,12 +206,14 @@ kubectl apply -f manifests/crdbnode-2.yaml
 
 Wait for the new pod to become ready. If it doesn't, check the CockroachDB operator logs for errors.
 
+Don't stop with a node missing. If a CrdbNode can't be applied or its pod won't become ready, fix it
+or roll that one node back first.
+
 Before replacing the next replica, verify that every `ranges_underreplicated` value is zero and
-that the expected nodes are live. Ordinal zero remains a StatefulSet pod until the final
-replacement, so it can be used for this check:
+that the expected nodes are live. Use a pod that was already replaced, for example the first one:
 
 ```bash
-kubectl exec $STS_NAME-0 -n $NAMESPACE -c db -- \
+kubectl exec $STS_NAME-2 -n $NAMESPACE -c cockroachdb -- \
   /cockroach/cockroach node status --ranges --format table \
   --certs-dir=/cockroach/cockroach-certs
 ```
@@ -187,6 +222,19 @@ For insecure clusters, replace `--certs-dir=/cockroach/cockroach-certs` with `--
 `cockroach node status --ranges` targets the system virtual cluster automatically. For the
 direct SQL alternative and its `allow_unsafe_internals` and UA routing requirements, see
 [Inspect cluster health manually](../../../cockroachdb-operator/charts/operator/README.md#inspect-cluster-health-manually).
+
+On a TLS cluster, the source pods don't have a root client certificate. Before the first replacement,
+read the metrics of every source pod instead, because each one counts only the ranges it leads:
+
+```bash
+kubectl port-forward $STS_NAME-0 8080 -n $NAMESPACE
+# In another terminal. Use http for an insecure cluster.
+curl -sk 'https://localhost:8080/_status/vars?cluster=system' \
+  | grep -E '^(ranges_underreplicated|liveness_livenodes)'
+```
+
+Compare the `locality` column with the locality you saved. A node that joined without its locality
+looks healthy, but your zone configurations no longer match it.
 
 Repeat this process for each crdb node until the statefulset has zero replicas.
 
@@ -289,18 +337,27 @@ StatefulSet up by one replica.
 3. Verify that under-replicated ranges return to zero.
 4. Delete `crdbnode-2.yaml`, scale the StatefulSet to three replicas, and repeat verification.
 
+Drain a node before you delete it, so it can move its leases and close connections:
+
 ```
+kubectl exec $STS_NAME-1 -n $NAMESPACE -c cockroachdb -- \
+  /cockroach/cockroach node drain --self --port 26258 \
+  --certs-dir=/cockroach/cockroach-certs
 kubectl delete -f manifests/crdbnode-1.yaml
 kubectl scale statefulset $STS_NAME --replicas=2 -n $NAMESPACE
 ```
 
+For the drain, use `--insecure` instead of `--certs-dir` on an insecure cluster, your gRPC port if
+it isn't 26258, and the `--cluster-name` flag if the cluster has one.
+
 **Verification step**
 
 After the StatefulSet pod becomes Ready, verify that all ranges are replicated before restoring
-the next ordinal:
+the next ordinal. Run the check from a pod that is still a CrdbNode. On a TLS cluster, use the
+metrics as shown above once none is left:
 
 ```bash
-kubectl exec $STS_NAME-0 -n $NAMESPACE -c db -- \
+kubectl exec $STS_NAME-<index> -n $NAMESPACE -c cockroachdb -- \
   /cockroach/cockroach node status --ranges --format table \
   --certs-dir=/cockroach/cockroach-certs
 ```
