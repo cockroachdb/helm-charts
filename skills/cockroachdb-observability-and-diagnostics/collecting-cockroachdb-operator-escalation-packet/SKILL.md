@@ -4,7 +4,7 @@ description: Collects a complete CockroachDB Operator escalation packet for TSC/
 compatibility: CockroachDB Helm v2 charts and operator-managed crdb.cockroachlabs.com/v1beta1 resources. Requires Kubernetes read access to the operator namespace and CockroachDB namespace. Pprof and metrics collection require port-forward access to the operator Deployment.
 metadata:
   author: cockroachdb
-  version: "1.1"
+  version: "1.2"
 ---
 
 # Collecting CockroachDB Operator Escalation Packet
@@ -321,6 +321,23 @@ kubectl -n "$CRDB_NAMESPACE" get secret "$NODE_SECRET" -o json |
 The `-text` output includes DNS and IP SANs and works with macOS LibreSSL too.
 Do not collect private key values.
 
+### OpenShift
+
+Record how each operator was installed, which SCC admitted the pods and whether the storage applies `fsGroup`:
+
+```bash
+kubectl get clusterversion version -o jsonpath='{.status.desired.version}{"\n"}' > crdb-operator-escalation/openshift-version.txt 2>&1
+kubectl get subscriptions.operators.coreos.com,installplans.operators.coreos.com,clusterserviceversions.operators.coreos.com --all-namespaces -o wide 2>&1 | grep -i -E 'NAME|cockroach' > crdb-operator-escalation/olm-resources.txt
+kubectl -n "$OPERATOR_NAMESPACE" get subscriptions.operators.coreos.com -o yaml > crdb-operator-escalation/olm-subscriptions.yaml 2>&1
+kubectl -n "$CRDB_NAMESPACE" get pods -o json | jq '[.items[] | {
+  name: .metadata.name, admittedSCC: .metadata.annotations["openshift.io/scc"],
+  requiredSCC: .metadata.annotations["openshift.io/required-scc"],
+  serviceAccount: .spec.serviceAccountName, securityContext: .spec.securityContext,
+  containers: [.spec.containers[] | {name, securityContext}]}]' > crdb-operator-escalation/pod-scc.json
+kubectl get namespace "$CRDB_NAMESPACE" -o json | jq '.metadata.annotations | with_entries(select(.key | startswith("openshift.io/sa.scc")))' > crdb-operator-escalation/namespace-scc-ranges.json
+kubectl get csidrivers -o custom-columns='NAME:.metadata.name,FSGROUP:.spec.fsGroupPolicy' > crdb-operator-escalation/csi-drivers.txt
+```
+
 ### Migration
 
 Use [debugging-cockroachdb-operator-migrations](../../cockroachdb-onboarding-and-migrations/debugging-cockroachdb-operator-migrations/SKILL.md) for interpretation and the public certificate join-name check. Record whether this is forward migration or rollback, whether it is waiting or stopped, whether the source still exists, and the one proposed next action. Collect this before any approved mitigation and again afterward using `before` and `after` directories. An unavailable pre-change snapshot must be called out.
@@ -340,9 +357,18 @@ kubectl -n "$CRDB_NAMESPACE" get crdbclusters.v1beta1.crdb.cockroachlabs.com "$C
   migration: (.status.migration | {phase, settledPhase, message, lastError, migratedNodes, totalPods})
 }' > "$MIGRATION_PACKET/migration-state.json"
 kubectl -n "$CRDB_NAMESPACE" get events -o json | jq '[.items[] |
-  select(.reason | test("^(MigrationPaused|MigrationBlocked|MigrationSourceUnreadable|MigrationSourceLost|RollbackSourceLost|DegradedHandoff|UnsupportedStartFlags|UnreadableStartCommand|DynamicStartFlag)$"))]
+  select(.reason | test("^(MigrationPaused|MigrationBlocked|MigrationSourceUnreadable|MigrationSourceLost|RollbackSourceLost|DegradedHandoff|UnsupportedStartFlags|UnreadableStartCommand|DynamicStartFlag|MigrationStarted|MigrationSummary|WebhookMatchPolicy|WebhookCheckSkipped|CertManagerIgnored|LocalityUnknown|TemplateFlagsDiffer|HandoffBlocked|CompletionLabelRejected)$"))]
 ' > "$MIGRATION_PACKET/migration-events.json"
 kubectl -n "$CRDB_NAMESPACE" get pods -o yaml > "$MIGRATION_PACKET/pods.yaml"
+kubectl get validatingwebhookconfigurations,mutatingwebhookconfigurations -o json | jq '[.items[] |
+  {kind, name: .metadata.name, labels: .metadata.labels, webhooks: [.webhooks[]? |
+    select(any(.rules[]?; (.apiGroups // []) | index("crdb.cockroachlabs.com"))) |
+    {name, matchPolicy, failurePolicy, service: .clientConfig.service, rules}]} |
+  select(.webhooks | length > 0)]' > "$MIGRATION_PACKET/webhooks.json"
+kubectl -n "$CRDB_NAMESPACE" get configmaps -o json | jq '[.items[] | {name: .metadata.name, keys: (.data // {} | keys),
+  managers: [.metadata.managedFields[]?.manager] | unique}]' > "$MIGRATION_PACKET/configmap-metadata.json"
+kubectl get nodes -o json | jq '[.items[] | {name: .metadata.name, labels: (.metadata.labels | with_entries(
+  select(.key | test("region|zone|crdb|cockroach"))))}]' > "$MIGRATION_PACKET/node-locality-labels.json"
 kubectl -n "$CRDB_NAMESPACE" get svc "$CRDBCLUSTER-join" -o yaml > "$MIGRATION_PACKET/join-service.yaml" 2>&1
 kubectl -n "$CRDB_NAMESPACE" get endpoints "$CRDBCLUSTER-join" -o yaml > "$MIGRATION_PACKET/join-endpoints.yaml" 2>&1
 kubectl -n "$CRDB_NAMESPACE" get configmap "$CRDBCLUSTER-ca-crt" -o json | jq '{metadata: .metadata, keys: (.data // {} | keys)}' > "$MIGRATION_PACKET/ca-configmap.json"
@@ -392,6 +418,8 @@ when cleanup appears incomplete. Only marked certificate/RBAC resources are dele
 Do not collect
 the old Helm release manifest or provisioning Secret in the packet because they can
 contain credentials. Collect relevant resource names, specs and redacted metadata instead.
+
+When the cluster uses locality, record what each source pod runs with and what `cockroach node status` reports for the replacements. The [debugging skill](../../cockroachdb-onboarding-and-migrations/debugging-cockroachdb-operator-migrations/SKILL.md#step-3-check-resources-and-certificates) has the commands. When a tool such as Argo CD, Terraform or OLM manages the source objects, record which one.
 
 For legacy-operator migrations, discover the legacy operator deployment and namespace and collect its deployment args, image digests and bounded logs with the same commands. Include admission webhook configurations and CRD conversion service endpoints when coexistence or source reads fail. Compare source replicas with pinned `totalPods` and the unreplaced count in the controller message. Record certificate SANs and the join-host check result without saving Secret contents. Record missing resources as evidence, not as permission to recreate or delete them.
 
