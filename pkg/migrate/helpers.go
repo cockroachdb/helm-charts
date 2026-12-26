@@ -550,6 +550,9 @@ func buildHelmValuesFromV1beta1(
 	if len(cluster.Spec.Template.Spec.LocalityMappings) > 0 {
 		crdbCluster["localityMappings"] = cluster.Spec.Template.Spec.LocalityMappings
 	}
+	if cluster.Spec.Template.Spec.NoCloudPrefixedLocalities {
+		crdbCluster["noCloudPrefixedLocalities"] = true
+	}
 	if cluster.Spec.Template.Spec.LoggingConfigMapName != "" {
 		crdbCluster["loggingConfigMapName"] = cluster.Spec.Template.Spec.LoggingConfigMapName
 	}
