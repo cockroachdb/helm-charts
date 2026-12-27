@@ -56,13 +56,9 @@ spec:
 `
 )
 
-// TestOpenShiftBundleMigration follows an OpenShift user from the legacy operator
-// in OperatorHub to the new one:
-//  1. Migrate a cluster with the operator chart.
-//  2. Remove the legacy operator.
-//  3. Replace the operator chart with the bundle.
-//
-// The certified catalog of the OpenShift version must have the legacy operator.
+// TestOpenShiftBundleMigration moves OpenShift users of the legacy operator and
+// of the legacy chart to the operator bundle. The certified catalog of the
+// OpenShift version must have the legacy operator.
 func TestOpenShiftBundleMigration(t *testing.T) {
 	bundleImage := infra.OpenShiftOperatorBundleImage()
 	if bundleImage == "" {
@@ -70,6 +66,18 @@ func TestOpenShiftBundleMigration(t *testing.T) {
 	}
 	setUpOpenShiftMigrationEnv(t)
 
+	t.Run("legacy operator from OperatorHub", func(t *testing.T) {
+		testLegacyOperatorToBundle(t, bundleImage)
+	})
+	t.Run("legacy chart", func(t *testing.T) {
+		testLegacyChartToBundle(t, bundleImage)
+	})
+}
+
+// testLegacyOperatorToBundle migrates a cluster with the operator chart, removes
+// the legacy operator, and then replaces the operator chart with the bundle. The
+// bundle can't migrate this cluster itself.
+func testLegacyOperatorToBundle(t *testing.T, bundleImage string) {
 	ns := "cockroach" + strings.ToLower(random.UniqueId())
 	kubectlOptions := migrationKubectlOptions(ns)
 	bundleOptions := migrationKubectlOptions(bundleNamespace)
@@ -142,6 +150,42 @@ func TestOpenShiftBundleMigration(t *testing.T) {
 		return "rolled", nil
 	})
 	requireMigratedOpenShiftCluster()
+}
+
+// testLegacyChartToBundle lets the bundle migrate a StatefulSet of the legacy
+// chart. The pods keep the user of the StatefulSet, so they keep its SCC too.
+func testLegacyChartToBundle(t *testing.T, bundleImage string) {
+	ns := "cockroach" + strings.ToLower(random.UniqueId())
+	kubectlOptions := migrationKubectlOptions(ns)
+	bundleOptions := migrationKubectlOptions(bundleNamespace)
+	defer cleanUpOpenShiftBundleMigration(t, kubectlOptions, bundleOptions)
+
+	// The legacy chart sets a fixed user, which its users have to allow themselves.
+	k8s.CreateNamespace(t, kubectlOptions, ns)
+	k8s.RunKubectl(t, kubectlOptions, "create", "rolebinding", "legacy-chart-anyuid",
+		"--clusterrole=system:openshift:scc:anyuid", "--group=system:serviceaccounts:"+ns)
+	name, crdbCluster := installHelmSourceCluster(t, kubectlOptions, ns)
+	testutil.RequireCRDBClusterToBeReadyEventuallyTimeout(t, kubectlOptions, crdbCluster, 600*time.Second)
+	testutil.RequireCRDBToFunction(t, crdbCluster, false)
+	sourceIdentity := snapshotSourceIdentity(t, kubectlOptions, name)
+	originalPVCs := snapshotMigrationPVCs(t, kubectlOptions)
+
+	k8s.CreateNamespace(t, bundleOptions, bundleNamespace)
+	infra.InstallOperatorBundle(t, bundleOptions, bundleImage)
+	k8s.RunKubectl(t, kubectlOptions, "label", "sts", name, "crdb.io/migrate=start")
+	waitForMigrationPhase(t, kubectlOptions, name, phasePodMigration, 10*time.Minute)
+	waitForCrdbNodeCount(t, kubectlOptions, name, crdbCluster.DesiredNodes, 30*time.Minute)
+	waitForSettledFinalization(t, kubectlOptions, name)
+	deleteStatefulSetAndWaitGone(t, kubectlOptions, name, 3*time.Minute)
+	waitForMigrationPhase(t, kubectlOptions, name, phaseComplete, 3*time.Minute)
+
+	requireMigrationComplete(t, kubectlOptions, name)
+	requireSourceIdentity(t, kubectlOptions, name, sourceIdentity)
+	infra.RequireOpenShiftPodSecurity(t, kubectlOptions)
+	requireMigrationPVCsPreserved(t, kubectlOptions, originalPVCs)
+	crdbCluster.ClientSecret = name + "-client-secret"
+	crdbCluster.NodeSecret = name + "-node-secret"
+	testutil.RequireCRDBToFunction(t, crdbCluster, true)
 }
 
 // setUpOpenShiftMigrationEnv creates an OpenShift cluster, or reuses one, and
@@ -254,6 +298,7 @@ func cockroachPodUIDs(t *testing.T, options *k8s.KubectlOptions) []string {
 func cleanUpOpenShiftBundleMigration(t *testing.T, kubectlOptions, bundleOptions *k8s.KubectlOptions) {
 	testutil.CaptureFailureArtifacts(t, kubectlOptions)
 	legacyOptions := migrationKubectlOptions(migration.OperatorNamespace)
+	_ = helm.DeleteE(t, &helm.Options{KubectlOptions: kubectlOptions}, releaseName, true)
 	_ = k8s.RunKubectlE(t, kubectlOptions, "delete", "crdbclusters.crdb.cockroachlabs.com", "--all",
 		"--ignore-not-found=true", "--timeout=2m")
 	waitForClusterResourcesGone(t, kubectlOptions)

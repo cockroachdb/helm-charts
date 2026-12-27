@@ -82,6 +82,11 @@ func TestAutoMigration(t *testing.T) {
 			"tls.certs.selfSigner.caProvided": "true", "tls.certs.selfSigner.caSecret": "supplied-ca",
 		}, true)
 	})
+	t.Run("helm forward PCR primary", func(t *testing.T) {
+		testHelmAutoForwardMigrationWithValues(t, map[string]string{
+			"init.pcr.enabled": "true", "init.pcr.isPrimary": "true",
+		}, true)
+	})
 	t.Run("helm stop and resume", testHelmAutoStopResume)
 	t.Run("helm rollback", testHelmAutoRollback)
 	t.Run("helm forward without cluster name verification", func(t *testing.T) {
@@ -217,6 +222,15 @@ func testHelmAutoForwardMigrationWithValues(
 	requirePublicServicePreserved(t, kubectlOptions, publicService)
 	requireMigrationSourceRBACPreserved(t, kubectlOptions, sourceResources)
 	requireHelmSourceFieldsPreserved(t, kubectlOptions, stsName)
+	virtualClusterMode := ""
+	if sourceValues["init.pcr.isPrimary"] == "true" {
+		virtualClusterMode = "primary"
+	}
+	requireVirtualClusterMode := func() {
+		requireJSONPathEquals(t, kubectlOptions, v1beta1CrdbClusterResource, stsName,
+			"{.spec.template.spec.virtualCluster.mode}", virtualClusterMode)
+	}
+	requireVirtualClusterMode()
 	requireSourceIdentity(t, kubectlOptions, stsName, sourceIdentity)
 	requireNodeLocalities(t, kubectlOptions, stsName, crdbCluster.DesiredNodes, sourceTiers...)
 
@@ -248,6 +262,7 @@ func testHelmAutoForwardMigrationWithValues(
 	}
 	require.Len(t, sharedPorts, 1, "adoption must render one entry for the shared listener")
 	require.Equal(t, "grpc", sharedPorts[0].TargetPort.String())
+	requireVirtualClusterMode()
 	requireHelmSourceFieldsPreserved(t, kubectlOptions, stsName)
 	requireSourceIdentity(t, kubectlOptions, stsName, sourceIdentity)
 	requireNodeLocalities(t, kubectlOptions, stsName, crdbCluster.DesiredNodes, sourceTiers...)
@@ -389,8 +404,20 @@ func testHelmAutoRollbackFromPhase(
 	}
 	requireMigrationSourceResourcesPreserved(t, kubectlOptions, sourceResources)
 
+	// The other rollback cases keep their status. Here it is lost first, and the
+	// rollback still has to bring back every source pod.
+	loseStatus := !finalization && sourceValues == nil
+	if loseStatus {
+		scaleMigrationOperator(t, kubectlOptions, 0)
+		k8s.RunKubectl(t, kubectlOptions, "patch", v1beta1CrdbClusterResource, stsName,
+			"--subresource=status", "--type=merge", "-p", `{"status":{"migration":null}}`)
+	}
+
 	// Remove the label to trigger rollback.
 	k8s.RunKubectl(t, kubectlOptions, "label", "sts", stsName, "crdb.io/migrate-")
+	if loseStatus {
+		scaleMigrationOperator(t, kubectlOptions, 1)
+	}
 
 	// Verify rollback: STS restored to original replicas, all CrdbNodes deleted.
 	waitForSTSReplicas(t, kubectlOptions, stsName, crdbCluster.DesiredNodes, 10*time.Minute)
@@ -1023,6 +1050,16 @@ func installMigrationOperatorWithValues(
 	k8s.WaitUntilServiceAvailable(t, kubectlOptions, "cockroach-operator", 30, 5*time.Second)
 	k8s.WaitUntilServiceAvailable(t, kubectlOptions, "cockroach-webhook-service", 30, 5*time.Second)
 	testutil.RequireServiceEndpointsAvailable(t, kubectlOptions, "cockroach-webhook-service", 2*time.Minute)
+}
+
+func scaleMigrationOperator(t *testing.T, kubectlOptions *k8s.KubectlOptions, replicas int) {
+	t.Helper()
+	k8s.RunKubectl(t, kubectlOptions, "scale", "deployment/cockroach-operator", fmt.Sprintf("--replicas=%d", replicas))
+	if replicas == 0 {
+		k8s.RunKubectl(t, kubectlOptions, "wait", "pod", "-l", operator.OperatorLabelSelector, "--for=delete", "--timeout=2m")
+		return
+	}
+	k8s.RunKubectl(t, kubectlOptions, "rollout", "status", "deployment/cockroach-operator", "--timeout=5m")
 }
 
 func uninstallMigrationOperator(t *testing.T, kubectlOptions *k8s.KubectlOptions) {
