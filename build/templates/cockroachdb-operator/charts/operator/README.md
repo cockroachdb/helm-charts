@@ -88,6 +88,7 @@ certificates. It differs from this chart in a few ways:
   don't apply. Don't run it next to another CockroachDB Operator.
 - It works only with `v1beta1` clusters and doesn't start while the `CrdbCluster` CRD still lists
   `v1alpha1` in `status.storedVersions`.
+- It's certified for amd64 only.
 - The operator reads its region from the `topology.kubernetes.io/region` label on its node. If your
   nodes don't have that label, set the region on the Subscription:
 
@@ -114,6 +115,7 @@ Manual approval, OLM creates an InstallPlan and waits for you:
 
    ```shell
    $ kubectl get subscriptions.operators.coreos.com -n $NAMESPACE
+   $ SUBSCRIPTION=<subscription-name>
    $ INSTALL_PLAN=$(kubectl get subscriptions.operators.coreos.com $SUBSCRIPTION -n $NAMESPACE \
        -o jsonpath='{.status.installPlanRef.name}')
    $ kubectl get installplans.operators.coreos.com $INSTALL_PLAN -n $NAMESPACE \
@@ -177,7 +179,27 @@ registry. The CockroachDB image is separate. It isn't part of the OperatorHub bu
 it as well and set it on the cluster, either by digest or by tag through an `ImageTagMirrorSet`. The
 operator needs no extra environment variables for it, unlike the legacy operator.
 
-[`images.txt`](../../images.txt) lists every image the charts use, and
+To use a digest, get it from the Red Hat registry (requires `crane` and a login to
+`registry.connect.redhat.com`):
+
+```shell
+$ crane digest registry.connect.redhat.com/cockroachdb/cockroach:<version>
+```
+
+Then set the mirrored image in the values of the CockroachDB chart:
+
+```yaml
+cockroachdb:
+  crdbCluster:
+    image:
+      name: <your-registry>/cockroachdb/cockroach@<digest>
+```
+
+If you need certified images, pick a CockroachDB version that is listed in the
+[Red Hat catalog](https://catalog.redhat.com/software/containers/cockroachdb/cockroach/596691854b339a3561489ac2).
+The default version of the chart may not be there.
+
+[`images.txt`](../../images.txt) lists the default images of the charts, and
 [`mirror-images.sh`](../../../scripts/mirror-images.sh) copies them to your registry.
 
 ## Upgrade
