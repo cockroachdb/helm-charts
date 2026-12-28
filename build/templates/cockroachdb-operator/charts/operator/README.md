@@ -99,12 +99,65 @@ certificates. It differs from this chart in a few ways:
           value: us-east-1
   ```
 
-- Choose Manual approval for the Subscription if you want to decide when the operator is upgraded.
+- Choose Manual approval for the Subscription if you want to decide when the operator is
+  [updated](#update-the-operator-from-operatorhub).
+
+### Update the operator from OperatorHub
+
+With Automatic approval, OLM updates the operator as soon as a new version is in the catalog. With
+Manual approval, OLM creates an InstallPlan and waits for you:
+
+1. Check that your CockroachDB clusters are healthy and that no migration is running. Keep the
+   CockroachDB version unchanged during the update.
+2. Find the InstallPlan and review the versions it installs. It can also contain updates for other
+   operators in the same namespace.
+
+   ```shell
+   $ kubectl get subscriptions.operators.coreos.com -n $NAMESPACE
+   $ INSTALL_PLAN=$(kubectl get subscriptions.operators.coreos.com $SUBSCRIPTION -n $NAMESPACE \
+       -o jsonpath='{.status.installPlanRef.name}')
+   $ kubectl get installplans.operators.coreos.com $INSTALL_PLAN -n $NAMESPACE \
+       -o jsonpath='{.spec.clusterServiceVersionNames}'
+   ```
+
+3. Approve it:
+
+   ```shell
+   $ kubectl patch installplans.operators.coreos.com $INSTALL_PLAN -n $NAMESPACE \
+       --type merge -p '{"spec":{"approved":true}}'
+   ```
+
+4. Wait until the new CSV is `Succeeded` and the operator pods are ready. Then check that your
+   CockroachDB pods are ready and accept SQL connections.
+
+   ```shell
+   $ kubectl get clusterserviceversions.operators.coreos.com -n $NAMESPACE
+   $ kubectl rollout status deployment/cockroach-operator -n $NAMESPACE
+   ```
+
+### Before you upgrade OpenShift
+
+Upgrade one thing at a time. Finish and check any operator, CockroachDB or migration change before
+you upgrade OpenShift.
+
+If the operator came from OperatorHub, also check that the catalog of the new OpenShift version has
+the `cockroachdb-operator-v2` package. Each OpenShift version has its own catalog. If you mirror the
+catalog, mirror the new one first. This lists the operator versions in the OpenShift 5.0 catalog
+(requires `opm`, `jq` and a login to `registry.redhat.io`):
+
+```shell
+$ opm render registry.redhat.io/redhat/certified-operator-index:v5.0 \
+    | jq -r 'select(.schema == "olm.bundle" and .package == "cockroachdb-operator-v2") | .name'
+```
+
+If your operator version isn't in the list, first update the operator to a version that is. After
+the OpenShift upgrade, check the Subscription, the operator pods and your CockroachDB clusters.
 
 ### Use the Red Hat images
 
-The operator images are also certified in the Red Hat registry. Using them takes all four values,
-because `image` alone changes only the operator:
+The operator images are also certified in the Red Hat registry, for amd64 only. On arm64 nodes, use
+the default images. Using the Red Hat images takes all four values, because `image` alone changes
+only the operator:
 
 ```yaml
 image:

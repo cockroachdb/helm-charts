@@ -1509,8 +1509,9 @@ change clusters in that time.
 6. Install the CockroachDB Operator from OperatorHub. Check that its CSV reaches `Succeeded` and
    that your clusters and pods are still healthy.
 
-From then on, OLM upgrades the operator. Keep managing your clusters through the CockroachDB chart
-or your `CrdbCluster` manifests.
+From then on, OLM
+[updates the operator](../../../cockroachdb-operator/charts/operator/README.md#update-the-operator-from-operatorhub).
+Keep managing your clusters through the CockroachDB chart or your `CrdbCluster` manifests.
 
 ### Migration metadata
 
