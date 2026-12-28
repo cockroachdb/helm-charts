@@ -27,19 +27,16 @@ spec:
   subject:
     organizations:
       - Cockroach
+  {{- $name := include "cockroachdb.fullname" . }}
+  {{- $namespace := .Release.Namespace }}
+  {{- $domain := .Values.cockroachdb.clusterDomain }}
+  {{- $dnsNames := list "localhost" "127.0.0.1" }}
+  {{- range $host := list (printf "%s-public" $name) (printf "*.%s" $name) (printf "%s-join" $name) }}
+  {{- $dnsNames = concat $dnsNames (list $host (printf "%s.%s" $host $namespace) (printf "%s.%s.svc.%s" $host $namespace $domain)) }}
+  {{- end }}
   dnsNames:
-    - "localhost"
-    - "127.0.0.1"
-    - {{ printf "%s-public" (include "cockroachdb.fullname" .) | quote }}
-    - {{ printf "%s-public.%s" (include "cockroachdb.fullname" .) .Release.Namespace | quote }}
-    - {{ printf "%s-public.%s.svc.%s" (include "cockroachdb.fullname" .) .Release.Namespace .Values.cockroachdb.clusterDomain | quote }}
-    - {{ printf "*.%s" (include "cockroachdb.fullname" .) | quote }}
-    - {{ printf "*.%s.%s" (include "cockroachdb.fullname" .) .Release.Namespace | quote }}
-    - {{ printf "*.%s.%s.svc.%s" (include "cockroachdb.fullname" .) .Release.Namespace .Values.cockroachdb.clusterDomain | quote }}
-    - {{ printf "%s-join" (include "cockroachdb.fullname" .) | quote }}
-    - {{ printf "%s-join.%s" (include "cockroachdb.fullname" .) .Release.Namespace | quote }}
-    - {{ printf "%s-join.%s.svc.%s" (include "cockroachdb.fullname" .) .Release.Namespace .Values.cockroachdb.clusterDomain | quote }}
-  {{- range .Values.cockroachdb.tls.certManager.additionalDnsNames }}
+  {{- /* Exported values can repeat the names above, and cert-manager rejects duplicates. */}}
+  {{- range concat $dnsNames (.Values.cockroachdb.tls.certManager.additionalDnsNames | default list) | uniq }}
     - {{ . | quote }}
   {{- end }}
   {{- with .Values.cockroachdb.tls.certManager.additionalIpAddresses }}

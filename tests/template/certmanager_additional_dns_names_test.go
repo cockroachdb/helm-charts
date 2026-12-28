@@ -1,7 +1,9 @@
 package template
 
 import (
+	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/gruntwork-io/terratest/modules/helm"
@@ -117,4 +119,35 @@ func TestCertManagerAdditionalDnsNames(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestCertManagerDnsNamesAreUnique covers values exported by a migration, which
+// list the built-in names too. cert-manager 1.22 and later rejects duplicates.
+func TestCertManagerDnsNamesAreUnique(t *testing.T) {
+	t.Parallel()
+
+	chartPath, err := filepath.Abs("../../cockroachdb-operator/charts/cockroachdb")
+	require.NoError(t, err)
+
+	render := func(additional []string) []string {
+		values := map[string]string{
+			"cockroachdb.tls.certManager.enabled": "true",
+			"cockroachdb.tls.selfSigner.enabled":  "false",
+		}
+		for i, name := range additional {
+			values[fmt.Sprintf("cockroachdb.tls.certManager.additionalDnsNames[%d]", i)] = name
+		}
+		output := helm.RenderTemplate(t, &helm.Options{
+			KubectlOptions: k8s.NewKubectlOptions("", "", namespaceName),
+			SetValues:      values,
+		}, chartPath, releaseName, []string{"templates/certificate.node.yaml"})
+		var cert nodeCertificate
+		helm.UnmarshalK8SYaml(t, output, &cert)
+		return cert.Spec.DNSNames
+	}
+
+	builtIn := render(nil)
+	require.Len(t, builtIn, 11)
+	require.Equal(t, append(slices.Clone(builtIn), "crdb.example.com"),
+		render(append(slices.Clone(builtIn), "crdb.example.com")))
 }
