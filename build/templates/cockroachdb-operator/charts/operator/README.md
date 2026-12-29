@@ -88,6 +88,8 @@ own webhook certificates. It differs from this chart in a few ways:
 - It works only with `v1beta1` clusters and doesn't start while the `CrdbCluster` CRD still lists
   `v1alpha1` in `status.storedVersions`.
 - It's certified for amd64 only.
+- OperatorHub lists it on OpenShift 4.14 and every later version, including new versions that we
+  haven't tested yet. Try a new OpenShift version on a test cluster first.
 - The operator reads its region from the `topology.kubernetes.io/region` label on its node. If your
   nodes don't have that label, set the region on the Subscription:
 
@@ -151,8 +153,15 @@ $ opm render registry.redhat.io/redhat/certified-operator-index:v5.0 \
     | jq -r 'select(.schema == "olm.bundle" and .package == "cockroachdb-operator-v2") | .name'
 ```
 
-If your operator version isn't in the list, first update the operator to a version that is. After
-the OpenShift upgrade, check the Subscription, the operator pods and your CockroachDB clusters.
+If your operator version isn't in the list, first update the operator to a version that is. A listed
+version isn't always tested on that OpenShift version, so rehearse the upgrade on a test cluster.
+
+If you still run the legacy operator, check the `cockroachdb-certified` package in the same way.
+Version 2.18.7 is listed up to OpenShift 4.22. Before you upgrade to 5.0, update to a legacy version
+that is listed there or [migrate](../../../docs/migration/operator/controller_migration.md#openshift)
+to the CockroachDB Operator.
+
+After the OpenShift upgrade, check the Subscription, the operator pods and your CockroachDB clusters.
 
 ### Use the Red Hat images
 
@@ -208,6 +217,10 @@ Modify the required configuration in [`operator/values.yaml`](/cockroachdb-opera
 ```shell
 $ helm upgrade $CRDBOPERATOR ./cockroachdb-operator/charts/operator -n $NAMESPACE
 ```
+
+Upgrade the chart together with the operator image. Don't set a newer `image.tag` on an older chart,
+because a new operator version can need permissions that the older chart doesn't grant. For example,
+operator v1.3.0 needs access to EndpointSlices, which chart 1.2.0 doesn't have.
 
 ### Helm 4 server-side apply
 

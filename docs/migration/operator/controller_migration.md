@@ -49,6 +49,9 @@ Skip this section if you don't run on OpenShift.
   Operator works only with `v1beta1` clusters and doesn't start while `v1alpha1` clusters exist.
   You can [move to it](#move-the-operator-to-operatorhub-on-openshift) after the migration.
 - Use OpenShift 4.14 or later and operator v1.4.0 or later.
+- Don't upgrade OpenShift during the migration. Legacy operator 2.18.7 is in OperatorHub up to
+  OpenShift 4.22, so migrate before you upgrade to 5.0, or first update to a legacy version that is
+  listed for 5.0.
 - Turn on `openshiftSCCCompatibility` when you install the operator in
   [Step 5](#step-5-install-cockroachdb-operator-with-migration-enabled). The replacement pods then
   run under the `restricted-v2` SCC with user and group IDs that OpenShift assigns, instead of the
