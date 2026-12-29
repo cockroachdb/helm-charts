@@ -50,9 +50,9 @@ depends on where you start:
 
 | Starting point | Operator installation |
 |---|---|
-| New cluster | This chart, or the certified operator from OperatorHub once it is available. |
+| New cluster | This chart, or the certified operator from OperatorHub. |
 | [Cluster run by the legacy operator](../../../docs/migration/operator/controller_migration.md#openshift) | This chart or the [manifests](manifests/README.md). The OperatorHub version can't run this migration. You can move to it afterwards. |
-| [Cluster installed with the legacy Helm chart](../../../docs/migration/helm/controller_migration.md#openshift) | This chart, or OperatorHub once it is available. |
+| [Cluster installed with the legacy Helm chart](../../../docs/migration/helm/controller_migration.md#openshift) | This chart, or OperatorHub. |
 
 Whichever way you install the operator, create and manage the database with the
 [CockroachDB chart](../cockroachdb/README.md) or a `CrdbCluster` manifest.
@@ -80,10 +80,9 @@ OpenShift then assigns the user and group IDs of the CockroachDB pods, and the p
 
 ### Install from OperatorHub
 
-The certified operator isn't published yet. Once it is available, install the
-`cockroachdb-operator-v2` package from OperatorHub. The `cockroachdb-certified` package is the legacy
-operator. The new one has the OpenShift and migration settings turned on and manages its own webhook
-certificates. It differs from this chart in a few ways:
+Install the `cockroachdb-operator-v2` package from OperatorHub. The `cockroachdb-certified` package is
+the legacy operator. The new one has the OpenShift and migration settings turned on and manages its
+own webhook certificates. It differs from this chart in a few ways:
 
 - It watches all namespaces. `watchNamespaces`, `appLabel` and the other values of this chart
   don't apply. Don't run it next to another CockroachDB Operator.

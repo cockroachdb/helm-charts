@@ -157,7 +157,7 @@ kubectl -n "$CRDB_NAMESPACE" get events -o json | jq '[.items[] |
 kubectl -n "$OPERATOR_NAMESPACE" logs -l app=cockroach-operator --all-containers --prefix --max-log-requests=20 --since=30m --tail=1000
 ```
 
-A wait fills in only `message`. `lastError` stays empty, so always read both. `MigrationSummary` appears once `Init` passes and says which certificates migration uses, where the locality comes from and which keys the log ConfigMap has. Operator versions before 1.3.0 don't emit it.
+A wait fills in only `message`. `lastError` stays empty, so always read both. `MigrationSummary` appears once `Init` passes and says which certificates migration uses, where the locality comes from and which keys the log ConfigMap has. Operator versions before 1.4.0 don't emit it.
 
 For a legacy source, also inspect labels through `crdbclusters.v1alpha1.crdb.cockroachlabs.com`. `skip-reconcile=true` must be explicitly set before `migrate=start`. The controller waits and never opts the user in. Keep `--enable-migration` enabled while legacy operator clusters exist. Recommend legacy operator 2.18.7. 2.18.6 is the coexistence minimum.
 

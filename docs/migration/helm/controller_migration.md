@@ -1,7 +1,7 @@
 # Automatic Migration from Helm StatefulSet to CockroachDB Operator
 
 > The [CockroachDB documentation](https://www.cockroachlabs.com/docs/stable/migrate-cockroachdb-kubernetes-helm)
-> has a shorter version. This guide is the detailed reference and describes operator v1.3.0.
+> has a shorter version. This guide is the detailed reference and describes operator v1.4.0.
 
 This guide covers the automatic migration of a CockroachDB cluster managed via a Helm
 StatefulSet to the CockroachDB Operator.
@@ -40,10 +40,9 @@ Before starting migration, verify your cluster configuration is supported.
 
 Skip this section if you don't run on OpenShift.
 
-- You can run this migration with the operator installed through Helm, or from OperatorHub once the
-  certified operator is available. See
+- You can run this migration with the operator installed through Helm or from OperatorHub. See
   [Step 4](#step-4-install-cockroachdb-operator-with-migration-enabled).
-- Use OpenShift 4.14 or later and operator v1.3.0 or later.
+- Use OpenShift 4.14 or later and operator v1.4.0 or later.
 - The data volumes need storage that applies `fsGroup`. Check `fsGroupPolicy` on the `CSIDriver` of
   your storage class. `File` and `ReadWriteOnceWithFSType` work. With `None`, NFS or `hostPath`,
   the replacement pods can fail with permission denied on the data directory.
@@ -323,7 +322,7 @@ No ongoing rolling updates, scale operations, or pending evictions.
 Install the operator with migration enabled. This registers the migration controller
 which watches for the `crdb.io/migrate` label.
 
-**From OperatorHub (OpenShift).** Once the certified operator is available, you can install it from
+**From OperatorHub (OpenShift).** You can install the certified operator from
 OperatorHub instead of running the Helm commands in this step. Migration is already enabled. Read
 [Install from OperatorHub](../../../cockroachdb-operator/charts/operator/README.md#install-from-operatorhub)
 first, choose Manual approval, and don't approve an upgrade while a migration is running. If a

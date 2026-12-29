@@ -1,7 +1,7 @@
 # Automatic Migration from Legacy Operator to CockroachDB Operator
 
 > The [CockroachDB documentation](https://www.cockroachlabs.com/docs/stable/migrate-cockroachdb-kubernetes-operator)
-> has a shorter version. This guide is the detailed reference and describes operator v1.3.0.
+> has a shorter version. This guide is the detailed reference and describes operator v1.4.0.
 
 This guide covers the automatic migration of a CockroachDB cluster managed by the legacy
 operator (v1alpha1 CrdbCluster) to the CockroachDB Operator (v1beta1 CrdbCluster
@@ -48,7 +48,7 @@ Skip this section if you don't run on OpenShift.
   also if the legacy operator came from OperatorHub. The OperatorHub version of the CockroachDB
   Operator works only with `v1beta1` clusters and doesn't start while `v1alpha1` clusters exist.
   You can [move to it](#move-the-operator-to-operatorhub-on-openshift) after the migration.
-- Use OpenShift 4.14 or later and operator v1.3.0 or later.
+- Use OpenShift 4.14 or later and operator v1.4.0 or later.
 - Turn on `openshiftSCCCompatibility` when you install the operator in
   [Step 5](#step-5-install-cockroachdb-operator-with-migration-enabled). The replacement pods then
   run under the `restricted-v2` SCC with user and group IDs that OpenShift assigns, instead of the
@@ -1479,9 +1479,6 @@ Always complete Steps 13-14 before uninstalling the operator.
 ### Move the operator to OperatorHub on OpenShift
 
 This step is optional. You can also stay on the operator you installed with Helm or the manifests.
-The certified operator isn't published yet, so these steps apply once it is available in
-OperatorHub.
-
 Your databases keep running during the move, but no operator manages them for a few minutes. Don't
 change clusters in that time.
 
