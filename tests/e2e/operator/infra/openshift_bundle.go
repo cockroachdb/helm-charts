@@ -14,30 +14,47 @@ import (
 )
 
 const (
-	envOpenShiftOperatorBundleImage = "OPENSHIFT_OPERATOR_BUNDLE_IMAGE"
-	openShiftOperatorPackage        = "cockroachdb-operator-v2"
+	envOpenShiftOperatorBundleImage     = "OPENSHIFT_OPERATOR_BUNDLE_IMAGE"
+	envOpenShiftOperatorFromOperatorHub = "OPENSHIFT_OPERATOR_FROM_OPERATORHUB"
+	openShiftOperatorPackage            = "cockroachdb-operator-v2"
 )
 
-// OpenShiftOperatorBundleImage returns the operator bundle to test. It is empty
-// when the operator should come from the Helm chart.
-func OpenShiftOperatorBundleImage() string {
+// openShiftOperatorBundleImage returns the operator bundle to test, if any.
+func openShiftOperatorBundleImage() string {
 	return strings.TrimSpace(os.Getenv(envOpenShiftOperatorBundleImage))
 }
 
-// InstallOperatorBundle installs the operator through OLM. It takes the bundle
-// image directly, so a bundle can be tested before it is in OperatorHub.
-func InstallOperatorBundle(t *testing.T, kubectlOptions *k8s.KubectlOptions, image string) {
+// OpenShiftOperatorFromOLM is true if the operator comes from its OLM bundle, and
+// false if it comes from the Helm chart.
+func OpenShiftOperatorFromOLM() bool {
+	return openShiftOperatorBundleImage() != "" || parseBoolEnv(envOpenShiftOperatorFromOperatorHub)
+}
+
+// InstallOLMOperator installs the operator through OLM. A bundle image is used
+// directly, so a bundle can be tested before it is in OperatorHub.
+func InstallOLMOperator(t *testing.T, kubectlOptions *k8s.KubectlOptions) {
 	t.Helper()
-	require.NoError(t, runOperatorSDK(t, kubectlOptions, "run", "bundle", image,
-		"--security-context-config=restricted", "--timeout=10m"))
+	if image := openShiftOperatorBundleImage(); image != "" {
+		require.NoError(t, runOperatorSDK(t, kubectlOptions, "run", "bundle", image,
+			"--security-context-config=restricted", "--timeout=10m"))
+	} else {
+		InstallFromOperatorHub(t, kubectlOptions, openShiftOperatorPackage)
+	}
 	operator.WaitForCockroachDBOperator(t, kubectlOptions)
 }
 
-// UninstallOperatorBundleE removes the operator and its CRDs. OLM doesn't know
-// the webhooks that the operator creates itself, so delete them too.
-func UninstallOperatorBundleE(t *testing.T, kubectlOptions *k8s.KubectlOptions) error {
+// UninstallOLMOperatorE removes the operator and its CRDs. OLM doesn't know the
+// webhooks that the operator creates itself, so delete them too.
+func UninstallOLMOperatorE(t *testing.T, kubectlOptions *k8s.KubectlOptions) error {
 	t.Helper()
-	if err := runOperatorSDK(t, kubectlOptions, "cleanup", openShiftOperatorPackage, "--timeout=5m"); err != nil {
+	var err error
+	if openShiftOperatorBundleImage() != "" {
+		err = runOperatorSDK(t, kubectlOptions, "cleanup", openShiftOperatorPackage, "--timeout=5m")
+	} else {
+		// operator-sdk would also delete the catalog that comes with OpenShift.
+		err = UninstallFromOperatorHubE(t, kubectlOptions, openShiftOperatorPackage, true)
+	}
+	if err != nil {
 		return err
 	}
 	return DeleteOperatorWebhooksE(t, kubectlOptions, "")

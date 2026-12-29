@@ -39,12 +39,12 @@ func (openShiftRuntime) PatchHelmValues(values map[string]string) map[string]str
 }
 
 // InstallOperator installs the operator like an OpenShift user does, from its
-// OLM bundle if there is one to test, and from the Helm chart otherwise.
+// OLM bundle if the test asks for it, and from the Helm chart otherwise.
 func (openShiftRuntime) InstallOperator(
 	t *testing.T, kubectlOptions *k8s.KubectlOptions, cloudRegion string,
 ) {
-	if image := OpenShiftOperatorBundleImage(); image != "" {
-		InstallOperatorBundle(t, kubectlOptions, image)
+	if OpenShiftOperatorFromOLM() {
+		InstallOLMOperator(t, kubectlOptions)
 		return
 	}
 	operator.InstallCockroachDBOperator(t, kubectlOptions, cloudRegion, map[string]string{
@@ -53,14 +53,14 @@ func (openShiftRuntime) InstallOperator(
 }
 
 func (r openShiftRuntime) UninstallOperator(t *testing.T, helmOptions *helm.Options) error {
-	if OpenShiftOperatorBundleImage() != "" {
-		return UninstallOperatorBundleE(t, helmOptions.KubectlOptions)
+	if OpenShiftOperatorFromOLM() {
+		return UninstallOLMOperatorE(t, helmOptions.KubectlOptions)
 	}
 	return r.DefaultProviderRuntime.UninstallOperator(t, helmOptions)
 }
 
 func (openShiftRuntime) WatchesAllNamespaces() bool {
-	return OpenShiftOperatorBundleImage() != ""
+	return OpenShiftOperatorFromOLM()
 }
 
 func (openShiftRuntime) RequirePodSecurity(t *testing.T, kubectlOptions *k8s.KubectlOptions) {
