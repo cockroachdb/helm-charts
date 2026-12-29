@@ -11,10 +11,6 @@ import (
 )
 
 const (
-	catalogNamespace     = "openshift-marketplace"
-	certifiedCatalog     = "certified-operators"
-	catalogResource      = "catalogsources.operators.coreos.com"
-	packageResource      = "packagemanifests.packages.operators.coreos.com"
 	subscriptionResource = "subscriptions.operators.coreos.com"
 	csvResource          = "clusterserviceversions.operators.coreos.com"
 
@@ -37,34 +33,6 @@ spec:
   installPlanApproval: Manual
 `
 )
-
-// OperatorHubHasPackage reports whether the certified catalog of this OpenShift
-// version has the package. A new cluster needs some time to load the catalog.
-func OperatorHubHasPackage(t *testing.T, kubectlOptions *k8s.KubectlOptions, packageName string) bool {
-	t.Helper()
-	options := *kubectlOptions
-	options.Namespace = catalogNamespace
-	k8s.RunKubectl(t, &options, "wait", catalogResource+"/"+certifiedCatalog,
-		"--for=jsonpath={.status.connectionState.lastObservedState}=READY", "--timeout=10m")
-	packages := retry.DoWithRetry(t, "list the packages of "+certifiedCatalog, 60, 5*time.Second, func() (string, error) {
-		out, err := k8s.RunKubectlAndGetOutputE(t, &options, "get", packageResource,
-			"-l", "catalog="+certifiedCatalog, "-o", "jsonpath={range .items[*]}{.metadata.name}{\"\\n\"}{end}")
-		if err == nil && strings.TrimSpace(out) == "" {
-			err = fmt.Errorf("%s has no packages yet", certifiedCatalog)
-		}
-		return out, err
-	})
-	return containsLine(packages, packageName)
-}
-
-func containsLine(lines, want string) bool {
-	for line := range strings.Lines(lines) {
-		if strings.TrimSpace(line) == want {
-			return true
-		}
-	}
-	return false
-}
 
 // InstallFromOperatorHub subscribes the namespace to the package for all
 // namespaces, approves the InstallPlan and waits for the operator.

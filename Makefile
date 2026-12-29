@@ -43,6 +43,7 @@ E2E_SINGLE_REGION_TEST_TIMEOUT ?= 90m
 E2E_MULTI_REGION_TEST_TIMEOUT ?= 90m
 E2E_ADVANCED_SINGLE_REGION_TEST_TIMEOUT ?= 90m
 E2E_ADVANCED_MULTI_REGION_TEST_TIMEOUT ?= 3h
+E2E_OPENSHIFT_BUNDLE_MIGRATION_TEST_TIMEOUT ?= 3h
 
 export BUNDLE_IMAGE ?= cockroach-operator-bundle
 export HELM_OPERATOR_IMAGE ?= cockroach-helm-operator
@@ -188,7 +189,7 @@ test/e2e/manual-migrate: bin/cockroach bin/kubectl bin/helm bin/migration-helper
 # Creates an OpenShift cluster unless OPENSHIFT_REUSE_CONTEXTS or OPENSHIFT_REUSE_KUBECONFIG is set.
 # Set OPENSHIFT_OPERATOR_BUNDLE_IMAGE, or OPENSHIFT_OPERATOR_FROM_OPERATORHUB=true for the published bundle.
 test/e2e/openshift-bundle-migrate: bin/cockroach bin/kubectl bin/helm bin/operator-sdk ## migrate the legacy operator and chart to the OpenShift operator bundle
-	@PATH="$(PWD)/bin:${PATH}" PROVIDER=openshift go test -timeout 3h -v -test.run '^TestOpenShiftBundleMigration$$' ./tests/e2e/migrate/...
+	@PATH="$(PWD)/bin:${PATH}" PROVIDER=openshift go test -timeout $(E2E_OPENSHIFT_BUNDLE_MIGRATION_TEST_TIMEOUT) -v -test.run "$${OPENSHIFT_BUNDLE_MIGRATION_TEST_RUN:-^TestOpenShiftBundleMigration$$}" ./tests/e2e/migrate/...
 
 test/single-cluster/up: bin/k3d bin/kubectl
 	 PATH="$(PWD)/bin:${PATH}" ./tests/k3d/dev-multi-cluster.sh up --name "$(K3D_CLUSTER)" --nodes $(MULTI_REGION_NODE_SIZE) --clusters 1 $(if $(version),--version "$(version)")

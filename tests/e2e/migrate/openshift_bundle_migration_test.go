@@ -28,19 +28,15 @@ const (
 )
 
 // TestOpenShiftBundleMigration moves OpenShift users of the legacy operator and
-// of the legacy chart to the operator bundle.
+// of the legacy chart to the operator bundle. The first case needs an OpenShift
+// version that has the legacy operator in OperatorHub.
 func TestOpenShiftBundleMigration(t *testing.T) {
 	if !infra.OpenShiftOperatorFromOLM() {
 		t.Skip("set OPENSHIFT_OPERATOR_BUNDLE_IMAGE or OPENSHIFT_OPERATOR_FROM_OPERATORHUB to run the OpenShift bundle migration")
 	}
 	setUpOpenShiftMigrationEnv(t)
 
-	t.Run("legacy operator from OperatorHub", func(t *testing.T) {
-		if !infra.OperatorHubHasPackage(t, migrationKubectlOptions(""), legacyOperatorPackage) {
-			t.Skip("the legacy operator isn't in OperatorHub on this OpenShift version")
-		}
-		testLegacyOperatorToBundle(t)
-	})
+	t.Run("legacy operator", testLegacyOperatorToBundle)
 	t.Run("legacy chart", testLegacyChartToBundle)
 }
 

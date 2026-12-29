@@ -53,14 +53,6 @@ func TestOpenShiftOperatorFromOLM(t *testing.T) {
 	}
 }
 
-func TestOperatorHubHasPackage(t *testing.T) {
-	fakeKubectl(t, map[string]string{"get " + packageResource: `other\ncockroachdb-certified-rhmp\n` + openShiftOperatorPackage + `\n`})
-	options := k8s.NewKubectlOptions("", "", "default")
-	require.True(t, OperatorHubHasPackage(t, options, openShiftOperatorPackage))
-	require.False(t, OperatorHubHasPackage(t, options, "cockroachdb-certified"))
-	require.Equal(t, "default", options.Namespace)
-}
-
 func TestUninstallFromOperatorHub(t *testing.T) {
 	const name = openShiftOperatorPackage
 	installed := map[string]string{

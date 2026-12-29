@@ -514,6 +514,7 @@ jobs:
           slack-webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
 
   # Migrates to the operator bundle, so it needs a bundle image or OperatorHub.
+  # Each case has its own job, because runners stop after two hours.
   openshift-bundle-migration:
     if: ${{ !cancelled() && (inputs.openshift_operator_bundle_image != '' || inputs.openshift_operator_from_operatorhub) }}
     # Run after the single-region clusters are gone, to stay within the GCP quota.
@@ -523,10 +524,17 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        openshift_version: ["4.22.27", "5.0.6"]
-    timeout-minutes: 300
+        include:
+          - openshift_version: "4.22.27"
+            source: legacy-operator
+          - openshift_version: "4.22.27"
+            source: legacy-chart
+          # Add legacy-operator here once OperatorHub has it for OpenShift 5.0.
+          - openshift_version: "5.0.6"
+            source: legacy-chart
+    timeout-minutes: 120
     concurrency:
-      group: openshift-bundle-migration-${{ matrix.openshift_version }}
+      group: openshift-bundle-migration-${{ matrix.source }}-${{ matrix.openshift_version }}
       cancel-in-progress: false
     permissions:
       contents: read
@@ -596,6 +604,8 @@ jobs:
           TMPDIR: ${{ runner.temp }}
           OPENSHIFT_PULL_SECRET: ${{ secrets.OPENSHIFT_PULL_SECRET }}
           OPENSHIFT_ENABLE_SUBMARINER: "false"
+          E2E_OPENSHIFT_BUNDLE_MIGRATION_TEST_TIMEOUT: 100m
+          OPENSHIFT_BUNDLE_MIGRATION_TEST_RUN: ^TestOpenShiftBundleMigration$/^${{ matrix.source == 'legacy-operator' && 'legacy_operator' || 'legacy_chart' }}$
         run: |
           set -euo pipefail
           unset OPENSHIFT_REUSE_CONTEXTS OPENSHIFT_REUSE_KUBECONFIG OPENSHIFT_REUSE_KUBECONFIGS
@@ -604,7 +614,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: openshift-bundle-migration-results-${{ matrix.openshift_version }}
+          name: openshift-bundle-migration-results-${{ matrix.source }}-${{ matrix.openshift_version }}
           if-no-files-found: ignore
           include-hidden-files: true
           path: |
