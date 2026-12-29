@@ -119,6 +119,11 @@ func collectFailureArtifacts(t *testing.T, options *k8s.KubectlOptions, dir stri
 		return
 	}
 	for _, pod := range pods.Items {
+		// OpenShift runs its control plane in these namespaces. Its logs can contain
+		// credentials, and reading them all would use up the time limit.
+		if strings.HasPrefix(pod.Namespace, "openshift-") {
+			continue
+		}
 		name := artifactName(pod.Namespace + "-" + pod.Name)
 		kubectl(name+".txt", "describe", "pod", pod.Name, "-n", pod.Namespace)
 		containers := append(append([]corev1.Container{}, pod.Spec.InitContainers...), pod.Spec.Containers...)

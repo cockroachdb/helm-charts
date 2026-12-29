@@ -32,6 +32,8 @@ on:
         default: false
 
 env:
+  # Each job uploads diagnostics for 14 days, then removes its local copy.
+  ARTIFACT_DIR: ${{ github.workspace }}/output/failure-artifacts
   E2E_DEBUG: ${{ inputs.collect_debug || false }}
   OPENSHIFT_OPERATOR_BUNDLE_IMAGE: ${{ inputs.openshift_operator_bundle_image }}
   OPENSHIFT_OPERATOR_FROM_OPERATORHUB: ${{ github.event_name == 'schedule' || inputs.openshift_operator_from_operatorhub || false }}
@@ -237,6 +239,18 @@ jobs:
             bash scripts/debug/azure.sh snapshot cleanup-after-single-region || true
           fi
           exit "${cleanup_status}"
+      - name: Archive failed test diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: advanced-single-region-failure-artifacts-${{ matrix.provider }}${{ matrix.openshift_version && format('-{0}', matrix.openshift_version) }}${{ matrix.openshift_operator && format('-{0}', matrix.openshift_operator) }}
+          path: ${{ env.ARTIFACT_DIR }}
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Remove local failure diagnostics
+        if: ${{ always() }}
+        shell: bash
+        run: rm -rf -- "${ARTIFACT_DIR:?}"
       - name: Archive test results
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
@@ -483,6 +497,18 @@ jobs:
             bash scripts/debug/azure.sh snapshot cleanup-after-multi-region || true
           fi
           exit "${cleanup_status}"
+      - name: Archive failed test diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: advanced-multi-region-failure-artifacts-${{ matrix.provider }}
+          path: ${{ env.ARTIFACT_DIR }}
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Remove local failure diagnostics
+        if: ${{ always() }}
+        shell: bash
+        run: rm -rf -- "${ARTIFACT_DIR:?}"
       - name: Archive test results
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
@@ -632,6 +658,18 @@ jobs:
           set -euo pipefail
           unset OPENSHIFT_REUSE_CONTEXTS OPENSHIFT_REUSE_KUBECONFIG OPENSHIFT_REUSE_KUBECONFIGS
           stdbuf -oL -eL make test/e2e/openshift-bundle-migrate 2>&1 | tee test_output.log
+      - name: Archive failed test diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: openshift-bundle-migration-failure-artifacts-${{ matrix.source }}-${{ matrix.openshift_version }}
+          path: ${{ env.ARTIFACT_DIR }}
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Remove local failure diagnostics
+        if: ${{ always() }}
+        shell: bash
+        run: rm -rf -- "${ARTIFACT_DIR:?}"
       - name: Archive test results
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
