@@ -4,6 +4,18 @@ on:
   schedule:
     - cron: "15 8 * * 2"  # Run at 8:15 AM on every Tuesday UTC to avoid peak times
   # Allow manual trigger on any branch
+  #
+  # Scheduled runs install the operator on OpenShift from OperatorHub, and one job uses the Helm
+  # chart. Manual runs use the Helm chart unless one of the openshift_operator inputs is set.
+  #
+  # Test every operator release on OpenShift with a manual run:
+  # - RC: set openshift_operator_bundle_image to
+  #   us-docker.pkg.dev/releases-prod/self-hosted/cockroachdb-operator-bundle:v<version>,
+  #   for example v1.4.0-rc.1. Check that the image exists before you start the run.
+  # - GA, before the bundle is submitted to Red Hat: use the same input with the GA version.
+  #   That bundle has the image digests of the Red Hat registry.
+  # - GA, after the bundle is in the Red Hat catalog: turn on openshift_operator_from_operatorhub.
+  # The charts may point at an RC on a branch only. Never merge that, it could publish an RC chart.
   workflow_dispatch:
     inputs:
       collect_debug:
@@ -22,7 +34,7 @@ on:
 env:
   E2E_DEBUG: ${{ inputs.collect_debug || false }}
   OPENSHIFT_OPERATOR_BUNDLE_IMAGE: ${{ inputs.openshift_operator_bundle_image }}
-  OPENSHIFT_OPERATOR_FROM_OPERATORHUB: ${{ inputs.openshift_operator_from_operatorhub || false }}
+  OPENSHIFT_OPERATOR_FROM_OPERATORHUB: ${{ github.event_name == 'schedule' || inputs.openshift_operator_from_operatorhub || false }}
   SUBCTL_VERSION: "v0.24.0"
 
 jobs:
@@ -32,11 +44,19 @@ jobs:
       fail-fast: false
       matrix:
         provider: [k3d, kind, gcp, azure]
+        # OperatorHub lists the operator on every new OpenShift version without a test, so add
+        # each one here when it is released. Update the other OpenShift jobs in this file and the
+        # openshift-install version in cloud-sweeper.yaml too.
         include:
           - provider: openshift
             openshift_version: "4.22.27"
           - provider: openshift
             openshift_version: "5.0.6"
+          # Always uses the Helm chart. Jobs with the same OpenShift version share a concurrency
+          # group, which holds one running and one waiting job. 4.22 also has the multi-region job.
+          - provider: openshift
+            openshift_version: "5.0.6"
+            openshift_operator: helm
     timeout-minutes: 300
     concurrency:
       group: ${{ matrix.provider == 'azure' && format('helm-charts-azure-e2e-{0}-advanced-single-region', github.ref_name) || matrix.provider == 'openshift' && format('advanced-features-openshift-{0}', matrix.openshift_version) || format('advanced-features-{0}-{1}-{2}', github.run_id, github.job, matrix.provider) }}
@@ -47,6 +67,8 @@ jobs:
     env:
       GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
       OPENSHIFT_VERSION: ${{ matrix.openshift_version }}
+      OPENSHIFT_OPERATOR_BUNDLE_IMAGE: ${{ matrix.openshift_operator != 'helm' && inputs.openshift_operator_bundle_image || '' }}
+      OPENSHIFT_OPERATOR_FROM_OPERATORHUB: ${{ matrix.openshift_operator != 'helm' && (github.event_name == 'schedule' || inputs.openshift_operator_from_operatorhub) || false }}
     steps:
       - uses: actions/checkout@v4
       - name: Setup Go
@@ -169,7 +191,7 @@ jobs:
           TMPDIR: ${{ runner.temp }}
           OPENSHIFT_DEBUG_DIR: ${{ runner.temp }}/openshift-debug
           OPENSHIFT_CLEANUP_GCS_URI: gs://${{ secrets.GCP_PROJECT_ID }}-openshift-ci-debug/cleanup
-          OPENSHIFT_DEBUG_GCS_URI: gs://${{ secrets.GCP_PROJECT_ID }}-openshift-ci-debug/${{ github.run_id }}/${{ github.run_attempt }}/single-region-${{ matrix.openshift_version }}
+          OPENSHIFT_DEBUG_GCS_URI: gs://${{ secrets.GCP_PROJECT_ID }}-openshift-ci-debug/${{ github.run_id }}/${{ github.run_attempt }}/single-region-${{ matrix.openshift_version }}${{ matrix.openshift_operator && format('-{0}', matrix.openshift_operator) }}
           OPENSHIFT_BASE_DOMAIN: ${{ secrets.OPENSHIFT_BASE_DOMAIN }}
           OPENSHIFT_PULL_SECRET: ${{ secrets.OPENSHIFT_PULL_SECRET }}
           OPENSHIFT_ENABLE_SUBMARINER: "false"
@@ -219,7 +241,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: advanced-single-region-results-${{ matrix.provider }}${{ matrix.openshift_version && format('-{0}', matrix.openshift_version) }}
+          name: advanced-single-region-results-${{ matrix.provider }}${{ matrix.openshift_version && format('-{0}', matrix.openshift_version) }}${{ matrix.openshift_operator && format('-{0}', matrix.openshift_operator) }}
           if-no-files-found: ignore
           include-hidden-files: true
           path: |
@@ -231,7 +253,7 @@ jobs:
         if: ${{ always() && env.E2E_DEBUG == 'true' }}
         uses: actions/upload-artifact@v4
         with:
-          name: advanced-single-region-debug-${{ matrix.provider }}${{ matrix.openshift_version && format('-{0}', matrix.openshift_version) }}
+          name: advanced-single-region-debug-${{ matrix.provider }}${{ matrix.openshift_version && format('-{0}', matrix.openshift_version) }}${{ matrix.openshift_operator && format('-{0}', matrix.openshift_operator) }}
           if-no-files-found: ignore
           include-hidden-files: true
           path: |
@@ -246,7 +268,7 @@ jobs:
           GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           OPENSHIFT_DEBUG_DIR: ${{ runner.temp }}/openshift-debug
           OPENSHIFT_CLEANUP_GCS_URI: gs://${{ secrets.GCP_PROJECT_ID }}-openshift-ci-debug/cleanup
-          OPENSHIFT_DEBUG_GCS_URI: gs://${{ secrets.GCP_PROJECT_ID }}-openshift-ci-debug/${{ github.run_id }}/${{ github.run_attempt }}/single-region-${{ matrix.openshift_version }}
+          OPENSHIFT_DEBUG_GCS_URI: gs://${{ secrets.GCP_PROJECT_ID }}-openshift-ci-debug/${{ github.run_id }}/${{ github.run_attempt }}/single-region-${{ matrix.openshift_version }}${{ matrix.openshift_operator && format('-{0}', matrix.openshift_operator) }}
           OPENSHIFT_BASE_DOMAIN: ${{ secrets.OPENSHIFT_BASE_DOMAIN }}
           OPENSHIFT_SKIP_TEARDOWN: "false"
         run: |
