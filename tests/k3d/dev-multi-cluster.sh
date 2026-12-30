@@ -21,6 +21,8 @@ CLUSTER_CIDRS=(10.0.0.0/17 10.1.0.0/17 10.2.0.0/17)
 # Binary paths
 K3D_PATH="./bin/k3d"
 
+source "$(dirname "${BASH_SOURCE[0]}")/images.sh"
+
 # Operator-managed images are published to GAR and embedded by the operator.
 # CRDB itself is loaded from the chart default below.
 OPERATOR_IMAGE_REGISTRY="${OPERATOR_IMAGE_REGISTRY:-us-docker.pkg.dev/releases-prod/self-hosted}"
@@ -207,26 +209,6 @@ wait_for_node() {
 
     return 0
 }
-
-# Pull images that don't exist locally and import them into the k3d cluster.
-import_container_images() (
-    local cluster_name="$1"
-    local platform image_archive
-    platform=$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}') || exit 1
-    image_archive=$(mktemp "${TMPDIR:-/tmp}/k3d-images.XXXXXX.tar") || exit 1
-    trap 'rm -f "$image_archive"' EXIT
-
-    echo "Pulling and importing required container images..."
-    for image in "${REQUIRED_IMAGES[@]}"; do
-        if [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image" 2>/dev/null)" != "$platform" ]]; then
-            echo "Pulling image: $image"
-            docker pull --platform "$platform" "$image" || exit 1
-        fi
-    done
-    # Export only the node platform to avoid importing missing platform manifests.
-    docker image save --platform "$platform" -o "$image_archive" "${REQUIRED_IMAGES[@]}" || exit 1
-    "${K3D_PATH}" image import "$image_archive" --mode direct -c "${cluster_name}" || exit 1
-)
 
 # Function to delete K3D clusters.
 delete_clusters() {

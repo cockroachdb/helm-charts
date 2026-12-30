@@ -489,7 +489,7 @@ jobs:
           - suite: helm
             test-run: '^TestAutoMigration$/^helm_(forward.*|stop_and_resume|rollback.*|shared_external_port_migration|provided.*|insecure.*)$'
           - suite: legacy-operator-and-cert-manager
-            test-run: '^TestAutoMigration$/^(operator_.*|helm_cert-manager_migration)$'
+            test-run: '^TestAutoMigration$/^(operator_.*|helm_cert-manager_.*)$'
     env:
       CONTROLLER_MIGRATION_TEST_RUN: ${{ matrix.test-run }}
     steps:

@@ -37,7 +37,7 @@ type LocalRegion struct {
 
 // SetUpInfra Creates local k3d and kind clusters, deploy CNI, deploy coredns in each cluster.
 //
-// Single-cluster: Uses cluster's default DNS, no MetalLB, no custom CoreDNS.
+// Single-cluster: Custom CoreDNS for the cluster domain. MetalLB for its LB on Kind.
 // Multi-cluster networking approach:
 //   - K3D: Calico CNI with BGP for cross-cluster pod routing, built-in ServiceLB for LBs.
 //   - Kind: default kindnet for in-cluster, Calico objects + BGP peering to advertise
@@ -97,8 +97,9 @@ func (r *LocalRegion) SetUpInfra(t *testing.T) {
 			require.NoError(t, createCalicoObject(context.Background(), k8sClient, obj))
 		}
 
-		// MetalLB is only needed for Kind multi-cluster (provides LB IPs for cross-cluster CoreDNS).
-		if r.ProviderType == ProviderKind && len(r.Clusters) > 1 {
+		// Kind has no load balancer of its own, and the CoreDNS Service below needs one,
+		// also with a single cluster.
+		if r.ProviderType == ProviderKind {
 			err = r.installMetalLBWithDockerIPs(t, kubectlOptions, i)
 			require.NoError(t, err)
 		}
