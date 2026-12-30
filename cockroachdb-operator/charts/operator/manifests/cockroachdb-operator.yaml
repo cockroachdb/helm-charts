@@ -192,6 +192,19 @@ rules:
       - get
       - list
       - watch
+  # The operator checks for an EndpointSlice on every new or changed CrdbNode.
+  - apiGroups:
+      - discovery.k8s.io
+    resources:
+      - endpointslices
+    verbs:
+      - create
+      - delete
+      - get
+      - list
+      - patch
+      - update
+      - watch
   - apiGroups:
       - batch
     resources:
@@ -420,6 +433,7 @@ rules:
       - get
       - patch
       - update
+  # On OpenShift, lets the operator create pods with a fixed UID.
   - apiGroups:
       - security.openshift.io
     resources:
