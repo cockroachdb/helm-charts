@@ -443,6 +443,13 @@ cockroachdb:
       #   localityLabel: "zone"
       # - nodeLabel: "example.datacenter.locality"
       #   localityLabel: "dc"
+    # noCloudPrefixedLocalities turns off the cloud provider prefix on locality values.
+    # When a region sets cloudProvider, the operator adds the provider to every localityMappings
+    # value by default, for example region=gcp-us-central1. Set this to true to use the node
+    # label values as they are. It has no effect on a --locality set through startFlags.
+    # Changing it on a running cluster restarts the pods one at a time and renames the regions and
+    # zones, so check the databases and zone configurations that use the old names first.
+    noCloudPrefixedLocalities: false
     # loggingConfigMapName defines the ConfigMap which contains log configuration used to send the logs through the
     # proper channels within CockroachDB.
     # The value of the ConfigMap should be specified under the key logs.yaml.
