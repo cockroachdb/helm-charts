@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sretry "k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -69,6 +70,22 @@ func testLegacyOperatorToBundle(t *testing.T) {
 	k8s.RunKubectl(t, kubectlOptions, "label", v1beta1CrdbClusterResource, name, "crdb.io/migrate=start")
 	waitForMigrationPhase(t, kubectlOptions, name, phasePodMigration, 10*time.Minute)
 	waitForCrdbNodeCount(t, kubectlOptions, name, crdbCluster.DesiredNodes, 30*time.Minute)
+	// Finalization waits for matchPolicy: Exact, and OLM can reset the webhooks at any time.
+	retry.DoWithRetry(t, "wait for finalization", 90, 10*time.Second, func() (string, error) {
+		patchOperatorHubWebhooksForCoexistence(t)
+		phase, err := k8s.RunKubectlAndGetOutputE(t, kubectlOptions, "get", v1beta1CrdbClusterResource, name,
+			"-o", "jsonpath={.status.migration.settledPhase}")
+		if err == nil && phase != phaseFinalization {
+			err = fmt.Errorf("settled phase is %q", phase)
+		}
+		if current, _ := k8s.RunKubectlAndGetOutputE(t, kubectlOptions, "get", v1beta1CrdbClusterResource, name,
+			"-o", "jsonpath={.status.migration.phase}"); current == phaseStopped {
+			logMigrationResources(t, kubectlOptions, name)
+			logMigrationEvents(t, kubectlOptions, name)
+			return "", retry.FatalError{Underlying: fmt.Errorf("migration stopped before finalization")}
+		}
+		return phase, err
+	})
 	waitForSettledFinalization(t, kubectlOptions, name)
 	infra.RequireOpenShiftPodSecurity(t, kubectlOptions)
 
@@ -191,29 +208,48 @@ func patchOperatorHubWebhooksForCoexistence(t *testing.T) {
 		})
 	}
 
-	validatingCount, mutatingCount := 0, 0
-	var validating admissionregistrationv1.ValidatingWebhookConfigurationList
-	require.NoError(t, k8sClient.List(ctx, &validating))
-	for _, config := range validating.Items {
-		for i := range config.Webhooks {
-			if isLegacy(config.Webhooks[i].Rules) {
-				config.Webhooks[i].MatchPolicy = &exact
-				require.NoError(t, k8sClient.Update(ctx, &config))
-				validatingCount++
+	setExact := func(webhookPolicy **admissionregistrationv1.MatchPolicyType, config client.Object) error {
+		if *webhookPolicy != nil && **webhookPolicy == exact {
+			return nil
+		}
+		*webhookPolicy = &exact
+		return k8sClient.Update(ctx, config)
+	}
+
+	// Retry, because OLM also writes these objects.
+	var validatingCount, mutatingCount int
+	require.NoError(t, k8sretry.RetryOnConflict(k8sretry.DefaultRetry, func() error {
+		validatingCount, mutatingCount = 0, 0
+		var validating admissionregistrationv1.ValidatingWebhookConfigurationList
+		if err := k8sClient.List(ctx, &validating); err != nil {
+			return err
+		}
+		for _, config := range validating.Items {
+			for i := range config.Webhooks {
+				if isLegacy(config.Webhooks[i].Rules) {
+					validatingCount++
+					if err := setExact(&config.Webhooks[i].MatchPolicy, &config); err != nil {
+						return err
+					}
+				}
 			}
 		}
-	}
-	var mutating admissionregistrationv1.MutatingWebhookConfigurationList
-	require.NoError(t, k8sClient.List(ctx, &mutating))
-	for _, config := range mutating.Items {
-		for i := range config.Webhooks {
-			if isLegacy(config.Webhooks[i].Rules) {
-				config.Webhooks[i].MatchPolicy = &exact
-				require.NoError(t, k8sClient.Update(ctx, &config))
-				mutatingCount++
+		var mutating admissionregistrationv1.MutatingWebhookConfigurationList
+		if err := k8sClient.List(ctx, &mutating); err != nil {
+			return err
+		}
+		for _, config := range mutating.Items {
+			for i := range config.Webhooks {
+				if isLegacy(config.Webhooks[i].Rules) {
+					mutatingCount++
+					if err := setExact(&config.Webhooks[i].MatchPolicy, &config); err != nil {
+						return err
+					}
+				}
 			}
 		}
-	}
+		return nil
+	}))
 	require.Equal(t, 1, validatingCount, "validating webhooks of the legacy operator")
 	require.Equal(t, 1, mutatingCount, "mutating webhooks of the legacy operator")
 }

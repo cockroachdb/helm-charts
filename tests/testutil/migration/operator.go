@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	publicOperatorVersion                  = "v2.18.7"
+	publicOperatorVersion                  = "v2.18.8"
 	OperatorDeploymentName                 = "cockroach-operator-manager"
 	OperatorNamespace                      = "cockroach-operator-system"
 	OperatorServiceName                    = "cockroach-operator-webhook-service"

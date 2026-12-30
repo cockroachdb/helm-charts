@@ -154,6 +154,11 @@ func TestOperatorUnscopedPermissions(t *testing.T) {
 				Resources: []string{"endpointslices"},
 				Verbs:     []string{"create", "delete", "get", "list", "patch", "update", "watch"},
 			})
+			require.Contains(t, res.ClusterRole.Rules, rbacv1.PolicyRule{
+				APIGroups: []string{"admissionregistration.k8s.io"},
+				Resources: []string{"validatingwebhookconfigurations", "mutatingwebhookconfigurations"},
+				Verbs:     []string{"create", "list"},
+			})
 		})
 	}
 }

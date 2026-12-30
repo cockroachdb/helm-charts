@@ -18,9 +18,9 @@ versions simultaneously.
 | Minor (1.0.0 → 1.1.0) | New CRD field, new CockroachDB version support |
 | Major (1.0.0 → 2.0.0) | Breaking CRD API change (field removal, storage migration) |
 
-Every operator version bump (`make bump/operator/<version>`) updates both the chart version and
-appVersion together. The operator image tag is derived from appVersion (`v<appVersion>`), so a
-matching operator image must exist before publishing the chart.
+Every operator version bump (`make bump/operator/<version>`) updates the chart version, the
+appVersion and the operator images in `images.txt` together. The operator image tag is derived from
+appVersion (`v<appVersion>`), so a matching operator image must exist before publishing the chart.
 
 For rare chart-only fixes (template or values changes without a new operator image), manually
 edit `version` in `cockroachdb-operator/charts/operator/Chart.yaml` without changing `appVersion`,

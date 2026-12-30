@@ -78,7 +78,8 @@ case "$tool" in
         elif [[ "$3" == *compute-cleanup.json && -f "$CLEANUP_FIXTURES/plan.json" ]]; then fixture plan
         else echo NOT_FOUND >&2; exit 1; fi ;;
       'storage cp')
-        if [[ "$4" == *compute-cleanup.json ]]; then cp "$3" "$CLEANUP_FIXTURES/plan.json"; fi ;;
+        if [[ "$4" == *compute-cleanup.json ]]; then cp "$3" "$CLEANUP_FIXTURES/plan.json"
+        elif [[ "$4" == *.openshift_install.log ]]; then cat "$3" > "$CLEANUP_FIXTURES/uploaded-install.log"; fi ;;
       'storage rm') [[ "${FAIL_STORAGE_RM:-false}" != true ]] ;;
       'storage buckets') if [[ "$3" == list ]]; then fixture buckets; fi ;;
       'storage ls')
@@ -505,6 +506,26 @@ func TestCloudDebugScriptsHaveNoCleanupAction(t *testing.T) {
 	}
 	require.NotContains(t, h.commands(), " delete ")
 	require.NotContains(t, h.commands(), "openshift-install destroy")
+}
+
+func TestCloudOpenShiftDebugSyncRedactsPassword(t *testing.T) {
+	h := newCleanupHarness(t)
+	dir := t.TempDir()
+	contents := `level=info msg="Login to the console with user: \"kubeadmin\", and password: \"aB3dE-Fg7hI-jK9mN-pQ2rS\""` + "\n"
+	log := filepath.Join(dir, ".openshift_install.log")
+	require.NoError(t, os.WriteFile(log, []byte(contents), 0600))
+	t.Setenv("OPENSHIFT_INSTALL_DIRS", dir)
+	t.Setenv("OPENSHIFT_DEBUG_GCS_URI", "gs://test-bucket/debug")
+	out, err := h.run("../debug/openshift.sh", "sync")
+	require.NoError(t, err, out)
+
+	uploaded, err := os.ReadFile(filepath.Join(h.dir, "uploaded-install.log"))
+	require.NoError(t, err)
+	require.Equal(t, strings.Replace(contents, "aB3dE-Fg7hI-jK9mN-pQ2rS", "<redacted>", 1), string(uploaded))
+	// The installer may still be writing to its log.
+	original, err := os.ReadFile(log)
+	require.NoError(t, err)
+	require.Equal(t, contents, string(original))
 }
 
 func TestCloudShellSyntax(t *testing.T) {

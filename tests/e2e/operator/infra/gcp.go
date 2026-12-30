@@ -767,6 +767,9 @@ func createGKERegionalCluster(ctx context.Context, client *container.Service, se
 		"--autoprovisioning-network-tags", strings.Join([]string{autoprovisioningNodeTag}, ","),
 		"--machine-type", gcpDefaultMachineType,
 		"--disk-size", "30GB", // Limit disk size to 30GB
+		// NodeLocal DNSCache sends only cluster.local to CoreDNS, so the pods can't resolve the
+		// tests' cluster domains. The flag turns off addons that aren't listed, so list the others too.
+		"--addons", "HttpLoadBalancing,HorizontalPodAutoscaling,GcePersistentDiskCsiDriver,NodeLocalDNS=DISABLED",
 		"--quiet", // Suppress interactive prompts
 	}
 

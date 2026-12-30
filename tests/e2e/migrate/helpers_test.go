@@ -12,12 +12,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/cockroachdb/helm-charts/tests/e2e/operator"
 	"github.com/cockroachdb/helm-charts/tests/testutil"
+	"github.com/cockroachdb/helm-charts/tests/testutil/migration"
 	"github.com/gruntwork-io/terratest/modules/helm"
 	"github.com/gruntwork-io/terratest/modules/k8s"
 	"github.com/gruntwork-io/terratest/modules/retry"
@@ -696,6 +699,220 @@ func requireMigrationWaitsForSkipReconcile(t *testing.T, options *k8s.KubectlOpt
 	requireJSONPathEquals(t, options, v1beta1CrdbClusterResource, name, "{.metadata.labels.crdb\\.io/skip-reconcile}", "")
 	requireJSONPathEquals(t, options, "sts", name, "{.spec.replicas}", strconv.Itoa(replicas))
 	waitForCrdbNodeCount(t, options, name, 0, time.Minute)
+}
+
+// resetPublicOperatorWebhookMatchPolicy sets one legacy webhook back to Equivalent.
+// Call it before the start label, because Init checks the policy.
+func resetPublicOperatorWebhookMatchPolicy(t *testing.T) {
+	t.Helper()
+	k8s.RunKubectl(t, migrationKubectlOptions(""), "patch", "validatingwebhookconfiguration",
+		migration.OperatorValidatingWebhookConfiguration, "--type=json",
+		"-p", `[{"op":"replace","path":"/webhooks/0/matchPolicy","value":"Equivalent"}]`)
+}
+
+// requireMigrationWaitsForExactWebhooks checks that migration names the reset webhook
+// and waits, then restores Exact.
+func requireMigrationWaitsForExactWebhooks(t *testing.T, options *k8s.KubectlOptions, name string) {
+	t.Helper()
+	requireMigrationMessageEventually(t, options, name,
+		"matchPolicy: Exact", migration.OperatorValidatingWebhookConfiguration)
+	requireMigrationEvent(t, options, name, "WebhookMatchPolicy", migration.OperatorValidatingWebhookConfiguration)
+	waitForCrdbNodeCount(t, options, name, 0, time.Minute)
+	patchPublicOperatorWebhooksForCoexistence(t)
+}
+
+func requireMigrationMessageEventually(t *testing.T, options *k8s.KubectlOptions, name string, parts ...string) {
+	t.Helper()
+	retry.DoWithRetry(t, "wait for migration message on "+name, 36, 5*time.Second, func() (string, error) {
+		message, err := k8s.RunKubectlAndGetOutputE(t, options, "get", v1beta1CrdbClusterResource, name,
+			"-o", "jsonpath={.status.migration.message}")
+		if err != nil {
+			return "", err
+		}
+		for _, part := range parts {
+			if !strings.Contains(message, part) {
+				return "", fmt.Errorf("waiting for %q in migration message %q", part, message)
+			}
+		}
+		return message, nil
+	})
+}
+
+// migrationEventMessages returns the messages of all events with the given reason.
+func migrationEventMessages(t *testing.T, options *k8s.KubectlOptions, name, reason string) string {
+	t.Helper()
+	out, err := k8s.RunKubectlAndGetOutputE(t, options, "get", "events",
+		"--field-selector", "involvedObject.name="+name+",reason="+reason,
+		"-o", `jsonpath={range .items[*]}{.message}{"\n"}{end}`)
+	require.NoError(t, err)
+	return strings.TrimSpace(out)
+}
+
+func requireMigrationEvent(t *testing.T, options *k8s.KubectlOptions, name, reason string, parts ...string) {
+	t.Helper()
+	messages := migrationEventMessages(t, options, name, reason)
+	require.NotEmpty(t, messages, "missing %s event", reason)
+	for _, part := range parts {
+		require.Contains(t, messages, part, "unexpected %s event", reason)
+	}
+}
+
+func requireNoMigrationEvents(t *testing.T, options *k8s.KubectlOptions, name string, reasons ...string) {
+	t.Helper()
+	for _, reason := range reasons {
+		require.Empty(t, migrationEventMessages(t, options, name, reason), "unexpected %s event", reason)
+	}
+}
+
+// Every live node must report these tiers. Retries, because nodes may still be rolling.
+func requireNodeLocalities(t *testing.T, options *k8s.KubectlOptions, name string, nodeCount int, tiers ...string) {
+	t.Helper()
+	retry.DoWithRetry(t, "wait for node localities of "+name, 60, 10*time.Second, func() (string, error) {
+		out, err := k8s.RunKubectlAndGetOutputE(t, options, "exec", name+"-0", "-c", "cockroachdb", "--",
+			"/cockroach/cockroach", "node", "status", "--format=json", "--certs-dir=/cockroach/cockroach-certs")
+		if err != nil {
+			return "", err
+		}
+		var nodes []struct {
+			Locality string `json:"locality"`
+			IsLive   string `json:"is_live"`
+		}
+		if err := json.Unmarshal([]byte(out), &nodes); err != nil {
+			return "", err
+		}
+		live := 0
+		for _, node := range nodes {
+			if node.IsLive != "true" {
+				continue
+			}
+			live++
+			for _, tier := range tiers {
+				if !slices.Contains(strings.Split(node.Locality, ","), tier) {
+					return "", fmt.Errorf("node locality %q lacks %q", node.Locality, tier)
+				}
+			}
+		}
+		if live != nodeCount {
+			return "", fmt.Errorf("expected %d live nodes, got %d", nodeCount, live)
+		}
+		return out, nil
+	})
+}
+
+// setCustomLocalityMappings maps a node label that isn't one of the defaults to a tier.
+func setCustomLocalityMappings(t *testing.T, options *k8s.KubectlOptions, name string) {
+	t.Helper()
+	k8s.RunKubectl(t, options, "patch", v1beta1CrdbClusterResource, name, "--type=merge", "-p",
+		`{"spec":{"template":{"spec":{"localityMappings":[`+
+			`{"nodeLabel":"topology.kubernetes.io/region","localityLabel":"region"},`+
+			`{"nodeLabel":"kubernetes.io/os","localityLabel":"platform"}]}}}}`)
+}
+
+func requireCustomLocalityMappings(t *testing.T, options *k8s.KubectlOptions, name string) {
+	t.Helper()
+	requireJSONPathEquals(t, options, v1beta1CrdbClusterResource, name,
+		"{.spec.template.spec.localityMappings[*].localityLabel}", "region platform")
+}
+
+// requireCustomLocality checks that the mappings are still set and that every node uses
+// them, with the plain values of its node labels.
+func requireCustomLocality(t *testing.T, options *k8s.KubectlOptions, name string, nodeCount int) {
+	t.Helper()
+	requireCustomLocalityMappings(t, options, name)
+	requireNodeLocalities(t, options, name, nodeCount, "region="+cloudRegion, "platform=linux")
+}
+
+// requireWALFailoverDirectory checks that the nodes still use the directory in the
+// source's --wal-failover flag, and that the volume isn't mounted one level too deep.
+func requireWALFailoverDirectory(
+	t *testing.T, options *k8s.KubectlOptions, name string, nodeCount int, sourceFlag string,
+) {
+	t.Helper()
+	directory := strings.TrimPrefix(sourceFlag, "path=")
+	if directory == "" || directory == walFailoverMountPath {
+		return
+	}
+	// walFailoverSpec.path is the mount path, so the flag has to keep the directory.
+	requireJSONPathContains(t, options, v1beta1CrdbClusterResource, name, "{.spec.template.spec.startFlags}", sourceFlag)
+	nested := directory + strings.TrimPrefix(directory, walFailoverMountPath)
+	for i := range nodeCount {
+		pod := fmt.Sprintf("%s-%d", name, i)
+		// The pods can still be restarting one by one.
+		retry.DoWithRetry(t, "check the WAL failover directory of "+pod, 30, 10*time.Second, func() (string, error) {
+			return k8s.RunKubectlAndGetOutputE(t, options, "exec", pod, "-c", "cockroachdb", "--", "sh", "-ec",
+				fmt.Sprintf(`test -n "$(ls -A %s)"; test ! -e %s`, directory, nested))
+		})
+	}
+}
+
+// updateLegacyClusterDuringCoexistence resizes a cluster through v1alpha1 while both
+// operators are installed, and returns the new node count.
+func updateLegacyClusterDuringCoexistence(t *testing.T, options *k8s.KubectlOptions, name string, nodes int) int {
+	t.Helper()
+	const memory = "320Mi"
+	nodes++
+	k8s.RunKubectl(t, options, "patch", v1alpha1CrdbClusterResource, name, "--type=merge", "-p",
+		fmt.Sprintf(`{"spec":{"nodes":%d,"resources":{"requests":{"memory":%q}}}}`, nodes, memory))
+	retry.DoWithRetry(t, "wait for the legacy operator to update "+name, 90, 10*time.Second, func() (string, error) {
+		var sts appsv1.StatefulSet
+		if err := k8sClient.Get(context.Background(), types.NamespacedName{Namespace: options.Namespace, Name: name}, &sts); err != nil {
+			return "", err
+		}
+		requests := sts.Spec.Template.Spec.Containers[0].Resources.Requests
+		if int(*sts.Spec.Replicas) != nodes || requests.Memory().String() != memory {
+			return "", fmt.Errorf("StatefulSet has %d replicas and requests %s of memory, expected %d and %s",
+				*sts.Spec.Replicas, requests.Memory(), nodes, memory)
+		}
+		if sts.Status.ObservedGeneration != sts.Generation || int(sts.Status.ReadyReplicas) != nodes ||
+			sts.Status.CurrentRevision != sts.Status.UpdateRevision {
+			return "", fmt.Errorf("StatefulSet is still rolling: %d of %d pods ready", sts.Status.ReadyReplicas, nodes)
+		}
+		return "updated", nil
+	})
+	return nodes
+}
+
+// A failed drain only logs a warning, so look for the success message.
+func requireSourcePodsDrained(t *testing.T, options *k8s.KubectlOptions, name string, replicas int) {
+	t.Helper()
+	logs, err := k8s.RunKubectlAndGetOutputE(t, options, "logs", "-l", operator.OperatorLabelSelector, "--tail=-1")
+	require.NoError(t, err)
+	// Not require.Contains, which would print the whole log again.
+	require.True(t, strings.Contains(logs, "Source health check:"), "the source must be checked before the first scale-down")
+	for i := range replicas {
+		drained := fmt.Sprintf("Drained %s-%d before scale-down", name, i)
+		require.True(t, strings.Contains(logs, drained), "operator log lacks %q", drained)
+	}
+}
+
+// A paused migration must not leave the cluster a member short.
+func requireAllMembersWhileStopped(t *testing.T, options *k8s.KubectlOptions, name string, members int) {
+	t.Helper()
+	retry.DoWithRetry(t, "wait for all members of "+name, 60, 5*time.Second, func() (string, error) {
+		var sts appsv1.StatefulSet
+		if err := k8sClient.Get(context.Background(), types.NamespacedName{Namespace: options.Namespace, Name: name}, &sts); err != nil {
+			return "", err
+		}
+		nodes, err := k8s.RunKubectlAndGetOutputE(t, options, "get", "crdbnode",
+			"-l", "crdb.cockroachlabs.com/cluster="+name, "-o", "name")
+		if err != nil {
+			return "", err
+		}
+		source, replaced := int(*sts.Spec.Replicas), len(strings.Fields(nodes))
+		if source+replaced != members || int(sts.Status.ReadyReplicas) != source {
+			return "", fmt.Errorf("source replicas %d (%d ready) and %d CrdbNodes, expected %d members",
+				source, sts.Status.ReadyReplicas, replaced, members)
+		}
+		return "all members present", nil
+	})
+}
+
+// Nodes read logs.yaml. The legacy operator's logging.yaml key stays next to it.
+func requireLogConfigKeysMatch(t *testing.T, options *k8s.KubectlOptions) {
+	t.Helper()
+	data := k8s.GetConfigMap(t, options, "logging-config").Data
+	require.NotEmpty(t, data["logging.yaml"], "migration must keep the source key")
+	require.Equal(t, data["logging.yaml"], data["logs.yaml"], "migration must copy the source key")
 }
 
 type migrationSelfSignerSnapshot struct {

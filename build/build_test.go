@@ -456,6 +456,78 @@ func TestUpdateCRDBReleaseMetadataScopedBumpLeavesLegacyChangelog(t *testing.T) 
 	}
 }
 
+func TestUpdateOperatorImageReferences(t *testing.T) {
+	const images = "cockroachdb-operator/images.txt"
+
+	testCases := []struct {
+		name     string
+		contents string
+		version  string
+		want     string
+		wantErr  string
+	}{
+		{
+			name: "only operator images change",
+			contents: `docker.io/cockroachdb/cockroachdb-operator-v2:v1.3.0
+docker.io/cockroachdb/cockroach:v26.4.3
+docker.io/cockroachdb/cockroach-self-signer-cert:1.15
+docker.io/cockroachdb/cockroachdb-init-container:v1.3.0
+docker.io/cockroachdb/cockroachdb-cert-reloader:v1.3.0
+`,
+			version: "1.4.0-rc.1",
+			want: `docker.io/cockroachdb/cockroachdb-operator-v2:v1.4.0-rc.1
+docker.io/cockroachdb/cockroach:v26.4.3
+docker.io/cockroachdb/cockroach-self-signer-cert:1.15
+docker.io/cockroachdb/cockroachdb-init-container:v1.4.0-rc.1
+docker.io/cockroachdb/cockroachdb-cert-reloader:v1.4.0-rc.1
+`,
+		},
+		{
+			name:     "a missing image fails and leaves the list unchanged",
+			contents: "docker.io/cockroachdb/cockroachdb-operator-v2:v1.3.0\n",
+			version:  "1.4.0",
+			want:     "docker.io/cockroachdb/cockroachdb-operator-v2:v1.3.0\n",
+			wantErr:  "has no cockroachdb-init-container image",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeTestFile(t, root, images, tc.contents)
+			err := updateOperatorImageReferences(root, tc.version)
+			if tc.wantErr == "" && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("error = %v, want it to contain %q", err, tc.wantErr)
+			}
+			assertTestFileEquals(t, root, images, tc.want)
+		})
+	}
+}
+
+// TestGenerateOperatorBumpUpdatesImages runs a whole bump on a copy of the charts.
+func TestGenerateOperatorBumpUpdatesImages(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"build/templates", "cockroachdb-operator", "cockroachdb-legacy"} {
+		if err := os.CopyFS(filepath.Join(root, dir), os.DirFS(filepath.Join("..", dir))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(root)
+
+	if err := generate("operator", "99.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	got := readTestFile(t, root, "cockroachdb-operator/images.txt")
+	for _, image := range operatorImages {
+		if want := "cockroachdb/" + image + ":v99.0.0\n"; !strings.Contains(got, want) {
+			t.Errorf("images.txt does not contain %q", want)
+		}
+	}
+}
+
 func TestResolveReleaseDate(t *testing.T) {
 	now := time.Date(2026, time.August, 28, 23, 45, 0, 0, time.FixedZone("IST", 5*60*60+30*60))
 

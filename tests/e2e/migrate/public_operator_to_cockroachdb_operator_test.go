@@ -192,6 +192,7 @@ func (o *PublicOperatorToCockroachDbOperator) TestDefaultMigration(t *testing.T)
 	}
 
 	migratePodsToCrdbNodes(t, o.CrdbCluster, o.Namespace)
+	requireLogConfigKeysMatch(t, kubectlOptions)
 	requireSourceIdentity(t, kubectlOptions, crdbClusterName, sourceIdentity)
 
 	k8s.RunKubectl(t, kubectlOptions, "delete", "poddisruptionbudget", o.CrdbCluster.StatefulSetName)
