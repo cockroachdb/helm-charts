@@ -4,16 +4,39 @@ on:
   schedule:
     - cron: "15 8 * * 2"  # Run at 8:15 AM on every Tuesday UTC to avoid peak times
   # Allow manual trigger on any branch
+  #
+  # Scheduled runs install the operator on OpenShift from OperatorHub, and one job uses the Helm
+  # chart. Manual runs use the Helm chart unless one of the openshift_operator inputs is set.
+  #
+  # Test every operator release on OpenShift with a manual run:
+  # - RC: set openshift_operator_bundle_image to
+  #   us-docker.pkg.dev/releases-prod/self-hosted/cockroachdb-operator-bundle:v<version>,
+  #   for example v1.4.0-rc.1. Check that the image exists before you start the run.
+  # - GA, before the bundle is submitted to Red Hat: use the same input with the GA version.
+  #   That bundle has the image digests of the Red Hat registry.
+  # - GA, after the bundle is in the Red Hat catalog: turn on openshift_operator_from_operatorhub.
+  # The charts may point at an RC on a branch only. Never merge that, it could publish an RC chart.
   workflow_dispatch:
     inputs:
       collect_debug:
         description: Collect extra cloud debug snapshots and logs
         type: boolean
         default: false
+      openshift_operator_bundle_image:
+        description: Install the operator on OpenShift from this OLM bundle image instead of the Helm chart
+        type: string
+        default: ""
+      openshift_operator_from_operatorhub:
+        description: Install the operator on OpenShift from OperatorHub instead of the Helm chart
+        type: boolean
+        default: false
 
 env:
+  # Each job uploads diagnostics for 14 days, then removes its local copy.
+  ARTIFACT_DIR: ${{ github.workspace }}/output/failure-artifacts
   E2E_DEBUG: ${{ inputs.collect_debug || false }}
-  OPENSHIFT_VERSION: "4.17.16"
+  OPENSHIFT_OPERATOR_BUNDLE_IMAGE: ${{ inputs.openshift_operator_bundle_image }}
+  OPENSHIFT_OPERATOR_FROM_OPERATORHUB: ${{ github.event_name == 'schedule' || inputs.openshift_operator_from_operatorhub || false }}
   SUBCTL_VERSION: "v0.24.0"
 
 jobs:
@@ -22,16 +45,33 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        provider: [k3d, kind, gcp, openshift, azure]
+        provider: [k3d, kind, gcp, azure]
+        # OperatorHub lists the operator on every new OpenShift version without a test, so add
+        # each one here when it is released. Update the other OpenShift jobs in this file and the
+        # openshift-install version in cloud-sweeper.yaml too.
+        include:
+          - provider: openshift
+            openshift_version: "4.22.27"
+          - provider: openshift
+            openshift_version: "5.0.6"
+          # Always uses the Helm chart.
+          - provider: openshift
+            openshift_version: "5.0.6"
+            openshift_operator: helm
     timeout-minutes: 300
     concurrency:
-      group: ${{ matrix.provider == 'azure' && format('helm-charts-azure-e2e-{0}-advanced-single-region', github.ref_name) || matrix.provider == 'openshift' && 'advanced-features-openshift' || format('advanced-features-{0}-{1}-{2}', github.run_id, github.job, matrix.provider) }}
+      group: ${{ matrix.provider == 'azure' && format('helm-charts-azure-e2e-{0}-advanced-single-region', github.ref_name) || matrix.provider == 'openshift' && format('advanced-features-openshift-{0}', matrix.openshift_version) || format('advanced-features-{0}-{1}-{2}', github.run_id, github.job, matrix.provider) }}
+      # OpenShift jobs of several runs share a group. Without this, only one of them can wait.
+      queue: max
       cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
     env:
       GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      OPENSHIFT_VERSION: ${{ matrix.openshift_version }}
+      OPENSHIFT_OPERATOR_BUNDLE_IMAGE: ${{ matrix.openshift_operator != 'helm' && inputs.openshift_operator_bundle_image || '' }}
+      OPENSHIFT_OPERATOR_FROM_OPERATORHUB: ${{ matrix.openshift_operator != 'helm' && (github.event_name == 'schedule' || inputs.openshift_operator_from_operatorhub) || false }}
     steps:
       - uses: actions/checkout@v4
       - name: Setup Go
@@ -154,11 +194,13 @@ jobs:
           TMPDIR: ${{ runner.temp }}
           OPENSHIFT_DEBUG_DIR: ${{ runner.temp }}/openshift-debug
           OPENSHIFT_CLEANUP_GCS_URI: gs://${{ secrets.GCP_PROJECT_ID }}-openshift-ci-debug/cleanup
-          OPENSHIFT_DEBUG_GCS_URI: gs://${{ secrets.GCP_PROJECT_ID }}-openshift-ci-debug/${{ github.run_id }}/${{ github.run_attempt }}/single-region
+          OPENSHIFT_DEBUG_GCS_URI: gs://${{ secrets.GCP_PROJECT_ID }}-openshift-ci-debug/${{ github.run_id }}/${{ github.run_attempt }}/single-region-${{ matrix.openshift_version }}${{ matrix.openshift_operator && format('-{0}', matrix.openshift_operator) }}
           OPENSHIFT_BASE_DOMAIN: ${{ secrets.OPENSHIFT_BASE_DOMAIN }}
           OPENSHIFT_PULL_SECRET: ${{ secrets.OPENSHIFT_PULL_SECRET }}
           OPENSHIFT_ENABLE_SUBMARINER: "false"
           OPENSHIFT_SKIP_TEARDOWN: "false"
+          # Runners stop after two hours. Leave time to save artifacts and remove the cluster.
+          E2E_ADVANCED_SINGLE_REGION_TEST_TIMEOUT: 100m
         run: |
           set -euo pipefail
 
@@ -199,11 +241,23 @@ jobs:
             bash scripts/debug/azure.sh snapshot cleanup-after-single-region || true
           fi
           exit "${cleanup_status}"
+      - name: Archive failed test diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: advanced-single-region-failure-artifacts-${{ matrix.provider }}${{ matrix.openshift_version && format('-{0}', matrix.openshift_version) }}${{ matrix.openshift_operator && format('-{0}', matrix.openshift_operator) }}
+          path: ${{ env.ARTIFACT_DIR }}
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Remove local failure diagnostics
+        if: ${{ always() }}
+        shell: bash
+        run: rm -rf -- "${ARTIFACT_DIR:?}"
       - name: Archive test results
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: advanced-single-region-results-${{ matrix.provider }}
+          name: advanced-single-region-results-${{ matrix.provider }}${{ matrix.openshift_version && format('-{0}', matrix.openshift_version) }}${{ matrix.openshift_operator && format('-{0}', matrix.openshift_operator) }}
           if-no-files-found: ignore
           include-hidden-files: true
           path: |
@@ -215,7 +269,7 @@ jobs:
         if: ${{ always() && env.E2E_DEBUG == 'true' }}
         uses: actions/upload-artifact@v4
         with:
-          name: advanced-single-region-debug-${{ matrix.provider }}
+          name: advanced-single-region-debug-${{ matrix.provider }}${{ matrix.openshift_version && format('-{0}', matrix.openshift_version) }}${{ matrix.openshift_operator && format('-{0}', matrix.openshift_operator) }}
           if-no-files-found: ignore
           include-hidden-files: true
           path: |
@@ -230,7 +284,7 @@ jobs:
           GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           OPENSHIFT_DEBUG_DIR: ${{ runner.temp }}/openshift-debug
           OPENSHIFT_CLEANUP_GCS_URI: gs://${{ secrets.GCP_PROJECT_ID }}-openshift-ci-debug/cleanup
-          OPENSHIFT_DEBUG_GCS_URI: gs://${{ secrets.GCP_PROJECT_ID }}-openshift-ci-debug/${{ github.run_id }}/${{ github.run_attempt }}/single-region
+          OPENSHIFT_DEBUG_GCS_URI: gs://${{ secrets.GCP_PROJECT_ID }}-openshift-ci-debug/${{ github.run_id }}/${{ github.run_attempt }}/single-region-${{ matrix.openshift_version }}${{ matrix.openshift_operator && format('-{0}', matrix.openshift_operator) }}
           OPENSHIFT_BASE_DOMAIN: ${{ secrets.OPENSHIFT_BASE_DOMAIN }}
           OPENSHIFT_SKIP_TEARDOWN: "false"
         run: |
@@ -256,16 +310,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        provider: [k3d, kind, gcp, openshift, azure]
+        provider: [k3d, kind, gcp, azure]
+        include:
+          - provider: openshift
+            openshift_version: "4.22.27"
     timeout-minutes: 420
     concurrency:
-      group: ${{ matrix.provider == 'azure' && format('helm-charts-azure-e2e-{0}-advanced-multi-region', github.ref_name) || matrix.provider == 'openshift' && 'advanced-features-openshift' || format('advanced-features-{0}-{1}-{2}', github.run_id, github.job, matrix.provider) }}
+      group: ${{ matrix.provider == 'azure' && format('helm-charts-azure-e2e-{0}-advanced-multi-region', github.ref_name) || matrix.provider == 'openshift' && format('advanced-features-openshift-{0}', matrix.openshift_version) || format('advanced-features-{0}-{1}-{2}', github.run_id, github.job, matrix.provider) }}
+      # OpenShift jobs of several runs share a group. Without this, only one of them can wait.
+      queue: max
       cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
     env:
       GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      OPENSHIFT_VERSION: ${{ matrix.openshift_version }}
     steps:
       - uses: actions/checkout@v4
       - name: Setup Go
@@ -441,6 +501,18 @@ jobs:
             bash scripts/debug/azure.sh snapshot cleanup-after-multi-region || true
           fi
           exit "${cleanup_status}"
+      - name: Archive failed test diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: advanced-multi-region-failure-artifacts-${{ matrix.provider }}
+          path: ${{ env.ARTIFACT_DIR }}
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Remove local failure diagnostics
+        if: ${{ always() }}
+        shell: bash
+        run: rm -rf -- "${ARTIFACT_DIR:?}"
       - name: Archive test results
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
@@ -492,3 +564,130 @@ jobs:
           test-name: "Advanced features multi-region"
           provider: ${{ matrix.provider }}
           slack-webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+  # Migrates to the operator bundle, so it needs a bundle image or OperatorHub.
+  # Each case has its own job, because runners stop after two hours.
+  openshift-bundle-migration:
+    if: ${{ !cancelled() && (inputs.openshift_operator_bundle_image != '' || inputs.openshift_operator_from_operatorhub) }}
+    # Run after the single-region clusters are gone, to stay within the GCP quota.
+    needs: advanced-features-single-region
+    runs-on: [self-hosted, ubuntu_2404]
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - openshift_version: "4.22.27"
+            source: legacy-operator
+          - openshift_version: "4.22.27"
+            source: legacy-chart
+          # Add legacy-operator here once OperatorHub has it for OpenShift 5.0.
+          - openshift_version: "5.0.6"
+            source: legacy-chart
+    timeout-minutes: 120
+    concurrency:
+      group: openshift-bundle-migration-${{ matrix.source }}-${{ matrix.openshift_version }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+      OPENSHIFT_VERSION: ${{ matrix.openshift_version }}
+      OPENSHIFT_BASE_DOMAIN: ${{ secrets.OPENSHIFT_BASE_DOMAIN }}
+      OPENSHIFT_CLEANUP_GCS_URI: gs://${{ secrets.GCP_PROJECT_ID }}-openshift-ci-debug/cleanup
+      OPENSHIFT_SKIP_TEARDOWN: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+      - name: Authenticate to Google Cloud
+        uses: 'google-github-actions/auth@v2'
+        id: auth
+        with:
+          token_format: access_token
+          create_credentials_file: true
+          export_environment_variables: true
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - name: Set up gcloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+      - name: Install gke-gcloud-auth-plugin
+        run: |
+          gcloud components install gke-gcloud-auth-plugin
+      - name: Install OpenShift tools
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p bin
+
+          curl -fsSL "https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/${OPENSHIFT_VERSION}/openshift-install-linux.tar.gz" \
+            -o "${RUNNER_TEMP}/openshift-install-linux.tar.gz"
+          tar -xzf "${RUNNER_TEMP}/openshift-install-linux.tar.gz" -C bin openshift-install
+
+          curl -fsSL "https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/${OPENSHIFT_VERSION}/openshift-client-linux.tar.gz" \
+            -o "${RUNNER_TEMP}/openshift-client-linux.tar.gz"
+          tar -xzf "${RUNNER_TEMP}/openshift-client-linux.tar.gz" -C bin oc kubectl
+
+          chmod +x bin/openshift-install bin/oc bin/kubectl
+
+          echo "${PWD}/bin" >> "${GITHUB_PATH}"
+          bin/openshift-install version
+          bin/oc version --client
+          bin/kubectl version --client
+      - name: Generate OpenShift SSH key
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ssh-keygen -t ed25519 -N "" -f "${RUNNER_TEMP}/openshift-ci-ssh-key" -C "helm-charts-ci@cockroachlabs.com"
+          {
+            echo "OPENSHIFT_SSH_PUB_KEY<<EOF"
+            cat "${RUNNER_TEMP}/openshift-ci-ssh-key.pub"
+            echo "EOF"
+          } >> "${GITHUB_ENV}"
+      - name: Run tests (OpenShift bundle migration)
+        env:
+          USE_GKE_GCLOUD_AUTH_PLUGIN: true
+          TMPDIR: ${{ runner.temp }}
+          OPENSHIFT_PULL_SECRET: ${{ secrets.OPENSHIFT_PULL_SECRET }}
+          OPENSHIFT_ENABLE_SUBMARINER: "false"
+          E2E_OPENSHIFT_BUNDLE_MIGRATION_TEST_TIMEOUT: 100m
+          OPENSHIFT_BUNDLE_MIGRATION_TEST_RUN: ^TestOpenShiftBundleMigration$/^${{ matrix.source == 'legacy-operator' && 'legacy_operator' || 'legacy_chart' }}$
+        run: |
+          set -euo pipefail
+          unset OPENSHIFT_REUSE_CONTEXTS OPENSHIFT_REUSE_KUBECONFIG OPENSHIFT_REUSE_KUBECONFIGS
+          stdbuf -oL -eL make test/e2e/openshift-bundle-migrate 2>&1 | tee test_output.log
+      - name: Archive failed test diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: openshift-bundle-migration-failure-artifacts-${{ matrix.source }}-${{ matrix.openshift_version }}
+          path: ${{ env.ARTIFACT_DIR }}
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Remove local failure diagnostics
+        if: ${{ always() }}
+        shell: bash
+        run: rm -rf -- "${ARTIFACT_DIR:?}"
+      - name: Archive test results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: openshift-bundle-migration-results-${{ matrix.source }}-${{ matrix.openshift_version }}
+          if-no-files-found: ignore
+          include-hidden-files: true
+          path: |
+            test_output.log
+            ${{ runner.temp }}/helm-charts-ocp-*/metadata.json
+      - name: Clean up OpenShift installer state
+        if: ${{ always() }}
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: bash scripts/cleanup/openshift.sh recorded-installs

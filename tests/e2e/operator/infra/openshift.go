@@ -484,11 +484,9 @@ func (r *OpenShiftRegion) provisionCluster(
 
 	t.Logf("[%s] Running openshift-install create cluster in %s", ProviderOpenShift, installDir)
 	cmd := exec.Command("openshift-install", "create", "cluster", "--dir", installDir, "--log-level", logLevel)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
 	cmd.Env = openShiftInstallerEnv()
 
-	if err := cmd.Run(); err != nil {
+	if err := runRedacted(cmd, os.Stdout); err != nil {
 		if shouldPreserveOpenShift() {
 			t.Logf("[%s] openshift-install failed; %s=true, preserving failed install dir and cluster resources: %s",
 				ProviderOpenShift, envOpenShiftSkipTeardown, installDir)

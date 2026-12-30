@@ -69,6 +69,37 @@ func TestCockroachDBPublicServicePorts(t *testing.T) {
 	}
 }
 
+// TestCockroachDBNoCloudPrefixedLocalities checks that the field is rendered only when set,
+// so existing releases keep the operator's default.
+func TestCockroachDBNoCloudPrefixedLocalities(t *testing.T) {
+	t.Parallel()
+	chartPath, err := filepath.Abs("../../cockroachdb-operator/charts/cockroachdb")
+	require.NoError(t, err)
+
+	set := func(value string) map[string]string {
+		return map[string]string{"cockroachdb.crdbCluster.noCloudPrefixedLocalities": value}
+	}
+	for name, tc := range map[string]struct {
+		options  *helm.Options
+		rendered bool
+	}{
+		"default":            {options: &helm.Options{}},
+		"disabled":           {options: &helm.Options{SetValues: set("false")}},
+		"disabled as string": {options: &helm.Options{SetStrValues: set("false")}},
+		"enabled":            {options: &helm.Options{SetValues: set("true")}, rendered: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			output := helm.RenderTemplate(t, tc.options, chartPath, releaseName, []string{"templates/crdb.yaml"})
+			if tc.rendered {
+				require.Contains(t, output, "\n      noCloudPrefixedLocalities: true\n")
+			} else {
+				require.NotContains(t, output, "noCloudPrefixedLocalities")
+			}
+		})
+	}
+}
+
 func TestCockroachDBIngressPortNames(t *testing.T) {
 	t.Parallel()
 	chartPath, err := filepath.Abs("../../cockroachdb-operator/charts/cockroachdb")

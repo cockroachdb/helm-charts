@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/cockroachdb/helm-charts/pkg/generator"
@@ -167,13 +168,18 @@ func updateCertsForCertManager(cl client.Client, rc *generator.GenerateCert, nam
 		return false, nil
 	}
 
-	// Update the node certificate with some DNSNames
+	// Add the join names. Skip the ones a previous run added, because cert-manager
+	// 1.22 and later rejects duplicates.
 	dnsNames := []string{
 		fmt.Sprintf("%s-join", rc.DiscoveryServiceName),
 		fmt.Sprintf("%s-join.%s", rc.DiscoveryServiceName, namespace),
 		fmt.Sprintf("%s-join.%s.svc.%s", rc.DiscoveryServiceName, namespace, rc.ClusterDomain),
 	}
-	nodeCertificate.Spec.DNSNames = append(nodeCertificate.Spec.DNSNames, dnsNames...)
+	for _, name := range dnsNames {
+		if !slices.Contains(nodeCertificate.Spec.DNSNames, name) {
+			nodeCertificate.Spec.DNSNames = append(nodeCertificate.Spec.DNSNames, name)
+		}
+	}
 
 	// update the node certificate with the new DNSNames
 	if err := cl.Update(context.Background(), &nodeCertificate); err != nil {

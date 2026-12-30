@@ -117,31 +117,12 @@ func verifyLegacyOperatorRetirement(
 	cleanupPublicOperatorResources(t)
 	_, err = k8s.GetDeploymentE(t, migrationKubectlOptions(migration.OperatorNamespace), migration.OperatorDeploymentName)
 	require.True(t, apierrors.IsNotFound(err), "legacy operator deployment still exists: %v", err)
-	k8s.RunKubectl(t, options, "label", v1beta1CrdbClusterResource, name,
-		"crdb.io/skip-reconcile-", "crdb.io/migrate-")
-	k8s.RunKubectl(t, options, "annotate", v1beta1CrdbClusterResource, name,
-		"crdb.cockroachlabs.com/cloudProvider-", "crdb.cockroachlabs.com/regionCode-")
+	removeCoexistenceMetadata(t, options, name)
 	requirePublicServiceSQL(t, options, cluster, service)
 
-	// This fixture's only legacy source has completed migration and the fresh
-	// coexistence cluster has already been removed. Never prune storedVersions
-	// while another source still needs conversion.
-	names, err := k8s.RunKubectlAndGetOutputE(t, options, "get", v1beta1CrdbClusterResource,
-		"--all-namespaces", "-o", "jsonpath={.items[*].metadata.name}")
-	require.NoError(t, err)
-	require.Equal(t, name, names, "unexpected cluster still needs conversion")
-	k8s.RunKubectl(t, options, "patch", "crd", crd, "--subresource=status", "--type=json", "-p",
-		`[{"op":"replace","path":"/status/storedVersions","value":["v1beta1"]}]`)
-	requireJSONPathEquals(t, options, "crd", crd, "{.status.storedVersions[*]}", "v1beta1")
-
 	t.Log("Disabling migration and checking automatic conversion cleanup")
-	_, operatorChart := operator.HelmChartPaths()
-	helm.Upgrade(t, &helm.Options{
-		KubectlOptions: options,
-		SetValues:      map[string]string{"migration.enabled": "false"},
-		ExtraArgs:      map[string][]string{"upgrade": {"--reuse-values", "--wait", "--timeout=5m"}},
-	}, operatorChart, autoMigrationOperatorRelease)
-	k8s.RunKubectl(t, options, "rollout", "status", "deployment/cockroach-operator", "--timeout=5m")
+	pruneStoredVersions(t, options, name)
+	disableMigrationMode(t, options)
 
 	// Restart once more to check that startup remains safe after conversion has
 	// gone, rather than only checking the first migration-disabled process.
@@ -174,6 +155,39 @@ func verifyLegacyOperatorRetirement(
 	requireOperatorSourceFieldsPreserved(t, options, name)
 	testutil.RequireCRDBToFunction(t, cluster, true)
 	requirePublicServiceSQL(t, options, cluster, service)
+}
+
+func removeCoexistenceMetadata(t *testing.T, options *k8s.KubectlOptions, name string) {
+	t.Helper()
+	k8s.RunKubectl(t, options, "label", v1beta1CrdbClusterResource, name,
+		"crdb.io/skip-reconcile-", "crdb.io/migrate-")
+	k8s.RunKubectl(t, options, "annotate", v1beta1CrdbClusterResource, name,
+		"crdb.cockroachlabs.com/cloudProvider-", "crdb.cockroachlabs.com/regionCode-")
+}
+
+// pruneStoredVersions drops v1alpha1 from the CRD. Never do that while another
+// source still needs conversion, so the migrated cluster has to be the only one.
+func pruneStoredVersions(t *testing.T, options *k8s.KubectlOptions, name string) {
+	t.Helper()
+	const crd = "crdbclusters.crdb.cockroachlabs.com"
+	names, err := k8s.RunKubectlAndGetOutputE(t, options, "get", v1beta1CrdbClusterResource,
+		"--all-namespaces", "-o", "jsonpath={.items[*].metadata.name}")
+	require.NoError(t, err)
+	require.Equal(t, name, names, "unexpected cluster still needs conversion")
+	k8s.RunKubectl(t, options, "patch", "crd", crd, "--subresource=status", "--type=json", "-p",
+		`[{"op":"replace","path":"/status/storedVersions","value":["v1beta1"]}]`)
+	requireJSONPathEquals(t, options, "crd", crd, "{.status.storedVersions[*]}", "v1beta1")
+}
+
+func disableMigrationMode(t *testing.T, options *k8s.KubectlOptions) {
+	t.Helper()
+	_, operatorChart := operator.HelmChartPaths()
+	helm.Upgrade(t, &helm.Options{
+		KubectlOptions: options,
+		SetValues:      map[string]string{"migration.enabled": "false"},
+		ExtraArgs:      map[string][]string{"upgrade": {"--reuse-values", "--wait", "--timeout=5m"}},
+	}, operatorChart, autoMigrationOperatorRelease)
+	k8s.RunKubectl(t, options, "rollout", "status", "deployment/cockroach-operator", "--timeout=5m")
 }
 
 func migrationReplacementReady(pod *corev1.Pod) bool {

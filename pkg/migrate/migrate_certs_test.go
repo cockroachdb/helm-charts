@@ -13,13 +13,16 @@ import (
 	"github.com/cockroachdb/helm-charts/pkg/resource"
 	"github.com/cockroachdb/helm-charts/pkg/security"
 	"github.com/cockroachdb/helm-charts/pkg/testutils"
+	certv1 "github.com/jetstack/cert-manager/pkg/apis/certmanager/v1"
 	"github.com/mitchellh/hashstructure/v2"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 const (
@@ -270,4 +273,29 @@ func TestGenerateCertsForOperatorSelfSigner(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestUpdateCertsForCertManagerTwice covers a rerun of migrate-certs. cert-manager
+// 1.22 and later rejects a Certificate that lists a DNS name twice.
+func TestUpdateCertsForCertManagerTwice(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, certv1.AddToScheme(scheme))
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&certv1.Certificate{
+		ObjectMeta: metav1.ObjectMeta{Name: "crdb-node", Namespace: "default"},
+		Spec:       certv1.CertificateSpec{DNSNames: []string{"localhost", "crdb-public"}},
+	}).Build()
+	rc := &generator.GenerateCert{DiscoveryServiceName: "crdb", ClusterDomain: "cluster.local"}
+
+	for range 2 {
+		updated, err := updateCertsForCertManager(cl, rc, "default")
+		require.NoError(t, err)
+		require.True(t, updated)
+	}
+
+	var cert certv1.Certificate
+	require.NoError(t, cl.Get(context.Background(), types.NamespacedName{Name: "crdb-node", Namespace: "default"}, &cert))
+	require.Equal(t, []string{
+		"localhost", "crdb-public",
+		"crdb-join", "crdb-join.default", "crdb-join.default.svc.cluster.local",
+	}, cert.Spec.DNSNames)
 }

@@ -462,3 +462,21 @@ func (r *singleRegion) TestPCR(t *testing.T) {
 
 	t.Logf("PCR (Physical Cluster Replication) test completed successfully")
 }
+
+// TestCustomRunAsUser installs a cluster that sets its own user and group in the
+// pod template. ValidateCRDB checks that the pods get them on OpenShift too.
+func (r *singleRegion) TestCustomRunAsUser(t *testing.T) {
+	cluster := r.Clusters[0]
+	cleanup := r.SetupSingleClusterWithCA(t, cluster)
+	defer cleanup()
+
+	const securityContext = "cockroachdb.crdbCluster.podTemplate.spec.securityContext."
+	r.InstallChartsWithAdvancedConfig(t, cluster, 0, operator.AdvancedInstallConfig{
+		CustomValues: map[string]string{
+			securityContext + "runAsUser":  "1001",
+			securityContext + "runAsGroup": "1001",
+			securityContext + "fsGroup":    "1001",
+		},
+	})
+	r.ValidateCRDB(t, cluster)
+}

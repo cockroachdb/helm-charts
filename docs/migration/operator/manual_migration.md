@@ -17,6 +17,25 @@ For an OLM-managed source or a new operator installed through GitOps, review the
 [installation prerequisites](controller_migration.md#step-5-install-cockroachdb-operator-with-migration-enabled)
 before changing CRDs, webhooks or operator certificate ownership.
 
+## Limits of the migration helper
+
+The helper doesn't make the checks that the controller makes. See the
+[compatibility table](controller_migration.md#compatibility) for what can be migrated, and check
+these points yourself:
+
+- **Start flags.** The helper drops `--log`, `--log-dir` and the other `--log-*` flags. It also can't
+  carry over a flag without a value, such as `--disable-cluster-name-verification`, or one that runs
+  a command, such as `--locality=$(curl ...)`. Review `startFlags` in
+  each `crdbnode-*.yaml` before you apply it, not only in `values.yaml`. If you use such flags, the
+  controller migration is the better choice.
+- **Locality.** The helper doesn't copy a `--locality` from `additionalArgs`. Add it to
+  `startFlags.upsert` in every generated file.
+- **Locality after adoption.** Adoption restarts the pods one at a time. Unless `--locality` is in
+  `startFlags.upsert`, the nodes then get `region` and `zone` with a `<cloudProvider>-` prefix. Set
+  `cockroachdb.crdbCluster.noCloudPrefixedLocalities` to `true` to leave the prefix out.
+- **OpenShift.** Use the controller migration. The helper keeps the fixed user of the source pods, which
+  the `restricted-v2` SCC doesn't allow.
+
 ## Insecure clusters
 
 Keep the source TLS mode throughout migration and adoption. For insecure clusters, the
@@ -157,6 +176,9 @@ Patch the legacy operator webhooks to use `matchPolicy: Exact` before Helm appli
 `v1beta1` CrdbCluster. Without this, the legacy operator webhooks can intercept v1beta1
 requests after Kubernetes converts them to v1alpha1.
 
+If the legacy operator came from OperatorHub, the webhooks have generated names. See
+[how to find and patch them](controller_migration.md#how-webhook-isolation-works).
+
 ```
 kubectl patch validatingwebhookconfiguration cockroach-operator-validating-webhook-configuration \
   --type=json -p='[{"op":"add","path":"/webhooks/0/matchPolicy","value":"Exact"}]'
@@ -199,6 +221,13 @@ kubectl label pods -n $NAMESPACE \
   --overwrite
 ```
 
+Before the first scale-down, run the health check below as well, and save the locality of every node:
+
+```bash
+kubectl exec $CRDBCLUSTER-0 -n $NAMESPACE -c db -- \
+  sh -c 'tr "\0" "\n" < /proc/1/cmdline' | grep -A1 -e '--locality'
+```
+
 For each CRDB pod, gradually scale down the StatefulSet by reducing its replica count one at a time.
 For example, in a three-node cluster, first scale the StatefulSet down to two replicas:
 ```
@@ -215,6 +244,9 @@ kubectl apply -f manifests/crdbnode-2.yaml
 
 Wait until the new pod is ready. If it fails to become ready, check the CockroachDB operator logs for errors.
 
+Don't stop with a node missing. If a CrdbNode can't be applied or its pod won't become ready, fix it
+or roll that one node back first.
+
 Before replacing the next replica, verify that every `ranges_underreplicated` value is zero and
 that the expected nodes are live. Ordinal zero remains a StatefulSet pod until the final
 replacement, so it can be used for this check:
@@ -229,6 +261,9 @@ For insecure clusters, replace `--certs-dir=/cockroach/cockroach-certs` with `--
 `cockroach node status --ranges` targets the system virtual cluster automatically. For the
 direct SQL alternative and its `allow_unsafe_internals` and UA routing requirements, see
 [Inspect cluster health manually](../../../cockroachdb-operator/charts/operator/README.md#inspect-cluster-health-manually).
+
+Compare the `locality` column with the locality you saved. A node that joined without its locality
+looks healthy, but your zone configurations no longer match it.
 
 Repeat this process for each CRDB node until the StatefulSet reaches zero replicas.
 
@@ -407,10 +442,18 @@ StatefulSet up by one replica.
 3. Verify that under-replicated ranges return to zero.
 4. Delete `crdbnode-2.yaml`, scale the StatefulSet to three replicas, and repeat verification.
 
+Drain a node before you delete it, so it can move its leases and close connections:
+
 ```
+kubectl exec $CRDBCLUSTER-1 -n $NAMESPACE -c cockroachdb -- \
+  /cockroach/cockroach node drain --self --port 26258 \
+  --certs-dir=/cockroach/cockroach-certs
 kubectl delete -f manifests/crdbnode-1.yaml
 kubectl scale statefulset $CRDBCLUSTER --replicas=2 -n $NAMESPACE
 ```
+
+For the drain, use `--insecure` instead of `--certs-dir` on an insecure cluster, your gRPC port if
+it isn't 26258, and the `--cluster-name` flag if the cluster has one.
 
 **Verification step**
 

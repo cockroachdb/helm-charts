@@ -338,9 +338,11 @@ func TestExportValuesFromV1beta1(t *testing.T) {
 					},
 					LoggingConfigMapName: "logging-config",
 					LocalityLabels:       []string{"topology.kubernetes.io/region"},
-					GRPCPort:             new(int32(26258)),
-					HTTPPort:             new(int32(8080)),
-					SQLPort:              new(int32(26257)),
+					// Losing this on export would bring the provider prefix back.
+					NoCloudPrefixedLocalities: true,
+					GRPCPort:                  new(int32(26258)),
+					HTTPPort:                  new(int32(8080)),
+					SQLPort:                   new(int32(26257)),
 					PodTemplate: &v1beta1.PodTemplateSpec{
 						Metadata: v1beta1.PodMeta{
 							Annotations: map[string]string{"crdb": "isCool"},
@@ -428,6 +430,7 @@ func TestExportValuesFromV1beta1(t *testing.T) {
 	crdbClusterValues, ok := cockroachdbValues["crdbCluster"].(map[string]interface{})
 	require.True(t, ok)
 	assert.Equal(t, "logging-config", crdbClusterValues["loggingConfigMapName"])
+	assert.Equal(t, true, crdbClusterValues["noCloudPrefixedLocalities"])
 	postInitSQL, ok := crdbClusterValues["postInitSQL"].(map[string]interface{})
 	require.True(t, ok, "postInitSQL should be present in generated values.yaml")
 	assert.Equal(t, []interface{}{

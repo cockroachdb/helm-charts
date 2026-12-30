@@ -10,7 +10,7 @@ image:
   # pullPolicy specifies the image pull policy.
   pullPolicy: IfNotPresent
   # tag is the image tag.
-  tag: "v1.2.0"
+  tag: "v1.3.0"
 # relatedImages configures images the operator injects into CockroachDB pods.
 # By default these images share the operator image registry and tag.
 relatedImages:
@@ -83,6 +83,10 @@ nodeSelector: {}
 tolerations: []
 # affinity configures node and pod affinity for operator pods.
 affinity: {}
+# openshiftSCCCompatibility lets OpenShift assign the user and group IDs of CockroachDB pods
+# instead of using a fixed UID. Use it on OpenShift 4.17 or later with operator v1.3.0 or later,
+# and set it before creating or migrating the first cluster. Leave it off on other platforms.
+openshiftSCCCompatibility: false
 # migration defines the migration settings for the Operator.
 migration:
   # enabled determines if the migration controller should be enabled.

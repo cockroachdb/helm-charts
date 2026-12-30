@@ -49,7 +49,10 @@ const (
 	// Migration label values set by the controller on the source resource.
 	migrateLabelStopped  = "stopped"
 	migrateLabelComplete = "complete"
+)
 
+// Where the source clusters run. TestOpenShiftBundleMigration overrides these.
+var (
 	cloudProvider = "k3d"
 	cloudRegion   = "us-east-1"
 )
@@ -947,6 +950,12 @@ func testHelmAutoCertManagerMigration(t *testing.T) {
 // installMigrationOperator installs the CockroachDB Operator with migration enabled and
 // watchNamespaces scoped to the given namespace.
 func installMigrationOperator(t *testing.T, kubectlOptions *k8s.KubectlOptions, namespace string) {
+	installMigrationOperatorWithValues(t, kubectlOptions, namespace, nil)
+}
+
+func installMigrationOperatorWithValues(
+	t *testing.T, kubectlOptions *k8s.KubectlOptions, namespace string, extraValues map[string]string,
+) {
 	t.Logf("Installing migration operator scoped to namespace %s", namespace)
 	_, operatorChartPath := operator.HelmChartPaths()
 	if _, err := k8s.GetNamespaceE(t, kubectlOptions, namespace); err != nil && apierrors.IsNotFound(err) {
@@ -961,6 +970,9 @@ func installMigrationOperator(t *testing.T, kubectlOptions *k8s.KubectlOptions, 
 			"cloudRegion":       cloudRegion,
 		},
 		ExtraArgs: map[string][]string{"install": {"--wait", "--debug"}},
+	}
+	for key, value := range extraValues {
+		opts.SetValues[key] = value
 	}
 	helm.Install(t, opts, operatorChartPath, autoMigrationOperatorRelease)
 
@@ -1155,6 +1167,17 @@ func installHelmSourceCluster(
 func installPublicOperatorSourceCluster(
 	t *testing.T, kubectlOptions *k8s.KubectlOptions, namespace string,
 ) (string, testutil.CockroachCluster) {
+	o := newPublicOperatorSource(t, kubectlOptions, namespace)
+	o.InstallOperator(t)
+	patchPublicOperatorWebhooksForCoexistence(t)
+	return o.CrdbCluster.StatefulSetName, o.CrdbCluster
+}
+
+// newPublicOperatorSource prepares the namespace of a public operator cluster,
+// without installing the operator or the cluster.
+func newPublicOperatorSource(
+	t *testing.T, kubectlOptions *k8s.KubectlOptions, namespace string,
+) *migration.PublicOperator {
 	const (
 		clusterName   = "crdb-test"
 		priorityClass = "operator-critical"
@@ -1205,9 +1228,7 @@ func installPublicOperatorSourceCluster(
 			},
 		})
 
-	o.InstallOperator(t)
-	patchPublicOperatorWebhooksForCoexistence(t)
-	return clusterName, crdbCluster
+	return o
 }
 
 // waitForMigrationPhase polls status.migration.phase on the migrated v1beta1

@@ -1,9 +1,9 @@
 dependencies:
 - name: cockroachdb-operator-chart
   repository: file://charts/operator
-  version: 1.2.0
+  version: 1.3.0
 - name: cockroachdb-chart
   repository: file://charts/cockroachdb
-  version: 26.4.4
-digest: sha256:c0cea07fa6f47c72932d46c35681a818e96cb7ad067774ec6d833a9b4c2beb60
-generated: "2026-12-16T16:41:41.930752018Z"
+  version: 26.4.5
+digest: sha256:cc23f93ef16525aa3a1587868a75b6d98a33a23101b87567d650381faf72f82d
+generated: "2026-12-30T04:52:05.049119+05:30"
