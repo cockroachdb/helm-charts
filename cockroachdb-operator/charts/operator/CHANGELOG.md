@@ -1,7 +1,47 @@
 # CockroachDB Operator Chart — CHANGELOG
 
-<!-- For new releases, separate Helm installations, Non-Helm installations,
-and shared Operator behavior when those categories apply. -->
+<!-- Separate Helm installations, Non-Helm installations and shared Operator behavior when they
+apply. Non-Helm covers the rendered manifest and the OperatorHub bundle with its version, once it
+is listed there. Keep entries short and link to the docs for details. -->
+
+## [1.3.0] — 2026-12-30
+
+### Helm installations
+
+#### Added
+- Added `openshiftSCCCompatibility` to run CockroachDB pods under the `restricted-v2` SCC on OpenShift.
+  It is off by default. See [OpenShift](README.md#openshift).
+- Added the `endpointslices` permissions that operator v1.3.0 needs. Upgrade the chart together with
+  the image.
+
+#### Changed
+- Updated the default operator image and related init-container and certificate-reloader images
+  to `v1.3.0`.
+
+### Non-Helm installations
+
+#### Added
+- Released the first OperatorHub bundle, `cockroachdb-operator-v2` v1.3.0. See
+  [Install from OperatorHub](README.md#install-from-operatorhub).
+- Added the same `endpointslices` permissions to the rendered manifest. Apply the whole manifest when
+  you update.
+- Added the `OPENSHIFT_SCC_COMPATIBILITY` setting for the manifest. See
+  [Configure the manifest](manifests/README.md#configure-the-manifest).
+
+#### Changed
+- Updated the rendered operator manifest to use the `v1.3.0` operator and related images.
+
+### Operator behavior
+
+#### Changed
+- Scaling down no longer removes CrdbNodes that aren't ready, because they can still hold data. If a
+  scale-down waits, check the `ScaleDownBlocked` and `DecommissionBlocked` events.
+- Upgrading from operator v1.2.0 doesn't restart CockroachDB pods.
+
+#### Fixed
+- CockroachDB pods no longer crash-loop when the open-file hard limit of the host is below 1048576, the
+  default on OpenShift. Existing pods get the fix when they are recreated.
+- The version check before a CockroachDB upgrade retries when its pod times out.
 
 ## [1.2.0] — 2026-11-13
 

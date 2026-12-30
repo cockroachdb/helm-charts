@@ -1,10 +1,19 @@
 # CockroachDB Chart — CHANGELOG
 
-## [26.4.4] — 2026-12-16
-### Changed
-- Updated the default CockroachDB image version from `v26.4.2` to `v26.4.3`.
+## [26.4.5] — 2026-12-30
+### Added
+- Added `cockroachdb.crdbCluster.noCloudPrefixedLocalities` to use region and zone names without the cloud
+  provider prefix. `export-values` keeps the setting of a migrated cluster.
 
-## [Unreleased]
+### Fixed
+- The cert-manager node Certificate lists each DNS name and IP address once, because cert-manager 1.22
+  and later rejects duplicates.
+- Running `migrate-certs` again no longer adds the join names to the Certificate twice.
+
+### Changed
+- Updated the init-container and certificate-reloader images in the `values.yaml` examples to `v1.3.0`.
+
+## [26.4.4] — 2026-12-16
 ### Fixed
 
 #### Charts and certificate utility
@@ -20,6 +29,7 @@
 - Updated the self-signer image to `1.15`. It includes the earlier self-signer changes (syncing
   the CA ConfigMap during chart adoption and rejecting a supplied CA Secret missing `ca.crt` or
   `ca.key`) and calculates the next rotation run in UTC.
+- Updated the default CockroachDB image version from `v26.4.2` to `v26.4.3`.
 
 ## [26.4.3] — 2026-12-03
 ### Fixed
