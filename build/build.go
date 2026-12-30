@@ -77,6 +77,9 @@ type crdbReleaseMetadata struct {
 	UpdateLegacy            bool
 }
 
+// operatorImages are the images in images.txt that share the operator's version.
+var operatorImages = []string{"cockroachdb-operator-v2", "cockroachdb-init-container", "cockroachdb-cert-reloader"}
+
 var crdbImageReference = regexp.MustCompile(`cockroachdb/cockroach:v[0-9A-Za-z][0-9A-Za-z.+-]*`)
 
 // UnmarshalYAML implements the Unmarshaller interface for the version fields
@@ -232,6 +235,10 @@ func generate(chartTarget, version string) error {
 		return err
 	}
 
+	if err := updateOperatorImageReferences(outputDir, allArgs[chartKindOperator].OperatorImageVersion); err != nil {
+		return err
+	}
+
 	newCRDBVersion := allArgs[chartKindCockroachDB].AppVersion
 	if version == "" || version == "helm" || chartTarget == "operator" ||
 		newCRDBVersion == previousCockroachDBChart.AppVersion.Original() {
@@ -360,6 +367,35 @@ func updateCRDBImageReferences(root, version string) error {
 	}
 	if updatedReferences == 0 {
 		return fmt.Errorf("no release-owned CockroachDB image references found")
+	}
+	return nil
+}
+
+// updateOperatorImageReferences sets the version of the operator images in images.txt,
+// which has no template.
+func updateOperatorImageReferences(root, version string) error {
+	path := filepath.Join(root, "cockroachdb-operator/images.txt")
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("cannot read image list %s: %w", path, err)
+	}
+	updated := contents
+	for _, image := range operatorImages {
+		reference := regexp.MustCompile(`cockroachdb/` + image + `:v[0-9A-Za-z.+-]+`)
+		if !reference.Match(updated) {
+			return fmt.Errorf("image list %s has no %s image", path, image)
+		}
+		updated = reference.ReplaceAll(updated, []byte("cockroachdb/"+image+":v"+version))
+	}
+	if bytes.Equal(updated, contents) {
+		return nil
+	}
+	fileInfo, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("cannot stat image list %s: %w", path, err)
+	}
+	if err := os.WriteFile(path, updated, fileInfo.Mode()); err != nil {
+		return fmt.Errorf("cannot write image list %s: %w", path, err)
 	}
 	return nil
 }

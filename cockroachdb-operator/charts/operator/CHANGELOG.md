@@ -4,6 +4,70 @@
 apply. Non-Helm covers the rendered manifest and the OperatorHub bundle with its version, once it
 is listed there. Keep entries short and link to the docs for details. -->
 
+## [1.4.0] — Unreleased
+
+### Helm installations
+
+#### Added
+- Added `list` access to webhook configurations, so migration can check the
+  [legacy operator's webhooks](../../../docs/migration/operator/controller_migration.md#how-webhook-isolation-works).
+  Upgrade the chart together with the image.
+
+#### Changed
+- Updated the default operator image and related init-container and certificate-reloader images
+  to `v1.4.0`.
+
+### Non-Helm installations
+
+#### Added
+- Added the same permission to the rendered manifest. Apply the whole manifest when you update.
+
+#### Changed
+- Updated the rendered operator manifest to use the `v1.4.0` operator and related images.
+- Released the OperatorHub bundle `cockroachdb-operator-v2` v1.4.0.
+
+#### Fixed
+- OperatorHub now offers updates to existing installations, starting with v1.3.0. See
+  [Update the operator from OperatorHub](README.md#update-the-operator-from-operatorhub).
+
+### Operator behavior
+
+Most changes are about the automatic migration. For details, see the guides for the
+[legacy Helm chart](../../../docs/migration/helm/controller_migration.md) and the
+[legacy operator](../../../docs/migration/operator/controller_migration.md).
+
+#### Added
+- Added a `MigrationSummary` event with the certificates, locality and log config a migration uses.
+
+#### Changed
+- Migration waits until the legacy webhooks for the cluster use `matchPolicy: Exact`.
+- Migration waits until the source cluster is healthy before it removes the first pod. See
+  [Auto-pause behavior](../../../docs/migration/operator/controller_migration.md#auto-pause-behavior).
+- Migration waits while the start flags in a legacy operator's CrdbCluster differ from those of the
+  running pods.
+- Migration copies the `logging.yaml` key of a log ConfigMap to `logs.yaml` and keeps the original.
+- Nodes of a source without `--locality` get their node label values without the cloud provider
+  prefix. Clusters that are already migrated don't change.
+- Self-signed certificates that migration issues have RSA-3072 keys instead of RSA-2048.
+
+#### Fixed
+- Migration finds cert-manager Certificates with any name, not only `<name>-node`. See
+  [Which certificates migration uses](../../../docs/migration/operator/controller_migration.md#which-certificates-migration-uses).
+- Nodes of a legacy operator cluster with cert-manager keep their Secrets after the handoff.
+- Migration pauses before a node would lose or change a locality tier.
+- Migration keeps log flags such as `--log-dir`, and the mount path of the WAL failover volume.
+- Writes through `v1alpha1` no longer drop settings that only `v1beta1` has, or bring back ones that
+  you removed.
+- Changes to legacy operator clusters, such as `resources` or `nodes`, take effect while both
+  operators are installed.
+- A paused migration brings back a source pod that has no replacement yet. A rollback brings back
+  every source pod, also if one was only drained or the migration status was lost.
+- A certificate problem after a source pod is gone pauses the migration after 10 minutes.
+- Source pods of a TLS cluster from the legacy Helm chart are drained before they are removed.
+- Legacy operator clusters with `node` in their name no longer get stuck during certificate migration.
+- The operator's webhooks no longer reject requests while its certificates rotate, once every replica
+  runs v1.4.0.
+
 ## [1.3.0] — 2026-12-30
 
 ### Helm installations

@@ -1,5 +1,9 @@
 # CockroachDB Chart — CHANGELOG
 
+## [Unreleased]
+### Changed
+- Updated the init-container and certificate-reloader images in the `values.yaml` examples to `v1.4.0`.
+
 ## [26.4.5] — 2026-12-30
 ### Added
 - Added `cockroachdb.crdbCluster.noCloudPrefixedLocalities` to use region and zone names without the cloud
