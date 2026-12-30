@@ -141,6 +141,15 @@ sync_file() {
   gcloud storage cp "${file}" "${gcs_uri}/${destination}" >/dev/null 2>&1 || true
 }
 
+# The installer log has the kubeadmin password. Redact it on the way to the bucket, because the
+# installer can still be writing to the file.
+sync_install_log() {
+  local file="$1" destination="$2"
+  [[ -f "${file}" ]] || return 0
+  sed -E 's/[[:alnum:]]{5}(-[[:alnum:]]{5}){3}/<redacted>/g' "${file}" |
+    gcloud storage cp - "${gcs_uri}/${destination}" >/dev/null 2>&1 || true
+}
+
 sync_debug() {
   [[ -n "${gcs_uri}" ]] || return 0
   local file install_dir install_dir_name
@@ -150,10 +159,8 @@ sync_debug() {
   done
   for install_dir in $(install_dirs); do
     install_dir_name="$(basename "${install_dir}")"
-    for file in "${install_dir}"/.openshift_install.log "${install_dir}"/metadata.json; do
-      [[ -f "${file}" ]] || continue
-      sync_file "${file}" "${install_dir_name}-$(basename "${file}")"
-    done
+    sync_file "${install_dir}/metadata.json" "${install_dir_name}-metadata.json"
+    sync_install_log "${install_dir}/.openshift_install.log" "${install_dir_name}-.openshift_install.log"
   done
 }
 

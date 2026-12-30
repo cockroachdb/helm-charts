@@ -265,8 +265,16 @@ jobs:
             test_output.json
             ${{ runner.temp }}/azure-resource-groups.txt
             ${{ runner.temp }}/helm-charts-ocp-*/metadata.json
+      - name: Redact the OpenShift installer log
+        id: redact
+        if: ${{ always() && matrix.provider == 'openshift' }}
+        shell: bash
+        # The log has the kubeadmin password, and artifacts are public. Same pattern as openshift_redact.go.
+        run: |
+          find "$RUNNER_TEMP" -path '*/helm-charts-ocp-*/.openshift_install.log' \
+            -exec sed -Ei 's/\b[[:alnum:]]{5}(-[[:alnum:]]{5}){3}\b/<redacted>/g' {} +
       - name: Archive cloud debug diagnostics
-        if: ${{ always() && env.E2E_DEBUG == 'true' }}
+        if: ${{ always() && env.E2E_DEBUG == 'true' && steps.redact.outcome != 'failure' }}
         uses: actions/upload-artifact@v4
         with:
           name: advanced-single-region-debug-${{ matrix.provider }}${{ matrix.openshift_version && format('-{0}', matrix.openshift_version) }}${{ matrix.openshift_operator && format('-{0}', matrix.openshift_operator) }}
@@ -525,8 +533,16 @@ jobs:
             test_output.json
             ${{ runner.temp }}/azure-resource-groups.txt
             ${{ runner.temp }}/helm-charts-ocp-*/metadata.json
+      - name: Redact the OpenShift installer log
+        id: redact
+        if: ${{ always() && matrix.provider == 'openshift' }}
+        shell: bash
+        # The log has the kubeadmin password, and artifacts are public. Same pattern as openshift_redact.go.
+        run: |
+          find "$RUNNER_TEMP" -path '*/helm-charts-ocp-*/.openshift_install.log' \
+            -exec sed -Ei 's/\b[[:alnum:]]{5}(-[[:alnum:]]{5}){3}\b/<redacted>/g' {} +
       - name: Archive cloud debug diagnostics
-        if: ${{ always() && env.E2E_DEBUG == 'true' }}
+        if: ${{ always() && env.E2E_DEBUG == 'true' && steps.redact.outcome != 'failure' }}
         uses: actions/upload-artifact@v4
         with:
           name: advanced-multi-region-debug-${{ matrix.provider }}
