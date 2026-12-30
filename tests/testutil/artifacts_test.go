@@ -17,8 +17,8 @@ func TestCollectFailureArtifacts(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "kubectl"), []byte(`#!/bin/sh
 printf '%s\n' "$*" >> "$ARTIFACT_TEST_COMMANDS"
 case "$*" in
-  *'get pods -A -o json')
-    printf '%s\n' '{"items":[{"metadata":{"name":"crdb-0","namespace":"test"},"spec":{"initContainers":[{"name":"init"}],"containers":[{"name":"db"},{"name":"cert-reloader"}]}}]}'
+  *'get pods -A -o json'*)
+    printf '%s\n' '{"items":[{"metadata":{"name":"crdb-0","namespace":"test"},"spec":{"initContainers":[{"name":"init"}],"containers":[{"name":"db"},{"name":"cert-reloader"}]}},{"metadata":{"name":"etcd-0","namespace":"openshift-etcd"},"spec":{"containers":[{"name":"etcd"}]}}]}'
     ;;
   *'get events '*) echo 'events unavailable'; exit 1 ;;
   *) printf '%s\n' "$*" ;;
@@ -52,6 +52,11 @@ esac
 	require.NoFileExists(t, filepath.Join(dir, "docker-k3d-snapshot-server-0.log"))
 	require.NoFileExists(t, filepath.Join(dir, "docker-k3d-other-agent-0.log"))
 	invocations := read("commands.txt")
+	require.NotContains(t, invocations, "openshift-etcd")
+	// Submariner keeps its broker token and IPsec key in plain env values.
+	for _, resources := range []string{"deployments,statefulsets,jobs,cronjobs -A -o yaml", "pods -A -o json"} {
+		require.Contains(t, invocations, "get "+resources+" --field-selector=metadata.namespace!=submariner-operator")
+	}
 	require.Contains(t, invocations, "--context k3d-snapshot --kubeconfig /test/kubeconfig")
 	require.Contains(t, invocations, "label=k3d.cluster=snapshot")
 	require.NotContains(t, invocations, "get secrets")

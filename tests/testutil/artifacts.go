@@ -91,6 +91,10 @@ func collectFailureArtifacts(t *testing.T, options *k8s.KubectlOptions, dir stri
 		return run(file, "kubectl", append(append([]string{}, baseArgs...), args...)...)
 	}
 
+	// Submariner keeps its broker token and IPsec key in plain env values, and these
+	// artifacts are public.
+	const withoutSubmariner = "--field-selector=metadata.namespace!=submariner-operator"
+
 	for _, snapshot := range []struct {
 		file string
 		args []string
@@ -102,11 +106,13 @@ func collectFailureArtifacts(t *testing.T, options *k8s.KubectlOptions, dir stri
 		{"crdbclusters.yaml", []string{"get", "crdbclusters.v1beta1.crdb.cockroachlabs.com", "-A", "-o", "yaml", "--show-managed-fields=true"}},
 		{"legacy-crdbclusters.yaml", []string{"get", "crdbclusters.v1alpha1.crdb.cockroachlabs.com", "-A", "-o", "yaml", "--show-managed-fields=true"}},
 		{"crdbnodes.yaml", []string{"get", "crdbnodes", "-A", "-o", "yaml"}},
-		{"workloads.yaml", []string{"get", "deployments,statefulsets,jobs,cronjobs", "-A", "-o", "yaml"}},
+		{"workloads.yaml", []string{"get", "deployments,statefulsets,jobs,cronjobs", "-A", "-o", "yaml", withoutSubmariner}},
 		{"services.yaml", []string{"get", "services,endpointslices", "-A", "-o", "yaml"}},
 		{"pdb.yaml", []string{"get", "pdb", "-A", "-o", "yaml"}},
 		{"pvc.yaml", []string{"get", "pvc", "-A", "-o", "yaml"}},
 		{"pv.yaml", []string{"get", "pv", "-o", "yaml"}},
+		{"olm.yaml", []string{"get", "subscriptions.operators.coreos.com,installplans.operators.coreos.com," +
+			"clusterserviceversions.operators.coreos.com,catalogsources.operators.coreos.com", "-A", "-o", "yaml"}},
 	} {
 		kubectl(snapshot.file, snapshot.args...)
 	}
@@ -114,11 +120,16 @@ func collectFailureArtifacts(t *testing.T, options *k8s.KubectlOptions, dir stri
 	// Use the pod inventory to capture every container, including init containers
 	// and previous instances. Do not collect Secrets or kubeconfig contents.
 	var pods corev1.PodList
-	if err := json.Unmarshal(kubectl("pod-inventory.json", "get", "pods", "-A", "-o", "json"), &pods); err != nil {
+	if err := json.Unmarshal(kubectl("pod-inventory.json", "get", "pods", "-A", "-o", "json", withoutSubmariner), &pods); err != nil {
 		t.Logf("Cannot read pod inventory for artifact collection: %v", err)
 		return
 	}
 	for _, pod := range pods.Items {
+		// OpenShift runs its control plane in these namespaces. Its logs can contain
+		// credentials, and reading them all would use up the time limit.
+		if strings.HasPrefix(pod.Namespace, "openshift-") {
+			continue
+		}
 		name := artifactName(pod.Namespace + "-" + pod.Name)
 		kubectl(name+".txt", "describe", "pod", pod.Name, "-n", pod.Namespace)
 		containers := append(append([]corev1.Container{}, pod.Spec.InitContainers...), pod.Spec.Containers...)
