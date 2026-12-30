@@ -4,7 +4,7 @@ description: Guides customer-facing installation of CockroachDB on Kubernetes us
 compatibility: CockroachDB Helm v2 charts with crdb.cockroachlabs.com/v1beta1 CrdbCluster resources. Requires Kubernetes 1.30+, Helm 3+, and cluster permissions to install CRDs and cluster-scoped RBAC unless pre-provisioned by a platform team.
 metadata:
   author: cockroachdb
-  version: "1.1"
+  version: "1.2"
 ---
 
 # Installing CockroachDB with Helm
@@ -97,6 +97,8 @@ helm upgrade --install crdb-operator cockroachdb-v2/cockroachdb-operator-chart \
 kubectl -n cockroach-operator-system rollout status deploy/cockroach-operator --timeout=5m
 kubectl get crd crdbclusters.crdb.cockroachlabs.com crdbnodes.crdb.cockroachlabs.com
 ```
+
+On OpenShift, add `--set openshiftSCCCompatibility=true` before the first cluster is created, and leave `runAsUser`, `runAsGroup` and `fsGroup` out of `podTemplate`. See the [OpenShift section](../../../cockroachdb-operator/charts/operator/README.md#openshift) for storage requirements and OperatorHub.
 
 Then install CockroachDB:
 

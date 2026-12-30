@@ -81,8 +81,8 @@ and [connecting to a cluster](charts/cockroachdb/README.md#connecting-to-the-coc
 
 ## Kubernetes compatibility
 
-The operator requires Kubernetes 1.30 or later. We test the latest seven GA
-Kubernetes versions in CI:
+The operator supports Kubernetes 1.30 or later. Earlier versions may work, but we
+don't test them. We test the latest seven GA Kubernetes versions in CI:
 
 | Test suite | Kubernetes minors |
 | --- | --- |

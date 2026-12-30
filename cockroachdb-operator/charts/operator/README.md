@@ -40,8 +40,176 @@ $ helm install $CRDBOPERATOR ./cockroachdb-operator/charts/operator -n $NAMESPAC
 
 Non-Helm users can install the operator from the checked-in Kubernetes manifests.
 See [`manifests/README.md`](manifests/README.md) for the CRDs, rendered operator
-bundle, direct `CrdbCluster` examples, configuration guidance, and `kubectl`
+manifest, direct `CrdbCluster` examples, configuration guidance, and `kubectl`
 install order.
+
+## OpenShift
+
+OpenShift 4.17 or later is supported, with operator v1.3.0 or later. Versions 4.14 to 4.16 may work,
+but we don't test them. How you install the operator depends on where you start:
+
+| Starting point | Operator installation |
+|---|---|
+| New cluster | This chart, or the certified operator from OperatorHub. |
+| [Cluster run by the legacy operator](../../../docs/migration/operator/controller_migration.md#openshift) | This chart or the [manifests](manifests/README.md). The OperatorHub version can't run this migration. You can move to it afterwards. |
+| [Cluster installed with the legacy Helm chart](../../../docs/migration/helm/controller_migration.md#openshift) | This chart, or OperatorHub. |
+
+Whichever way you install the operator, create and manage the database with the
+[CockroachDB chart](../cockroachdb/README.md) or a `CrdbCluster` manifest.
+
+### Install with this chart
+
+Turn on `openshiftSCCCompatibility` before you create the first cluster:
+
+```shell
+$ helm install $CRDBOPERATOR ./cockroachdb-operator/charts/operator -n $NAMESPACE \
+  --set openshiftSCCCompatibility=true
+```
+
+OpenShift then assigns the user and group IDs of the CockroachDB pods, and the pods run under the
+`restricted-v2` SCC. Things to know:
+
+- The data volumes need storage that applies `fsGroup`. Check `fsGroupPolicy` on the `CSIDriver` of
+  your storage class. `File` and `ReadWriteOnceWithFSType` work. `None`, NFS and `hostPath` don't,
+  and pods fail with permission denied on the data directory.
+- Leave `runAsUser`, `runAsGroup` and `fsGroup` out of `podTemplate`. A pod with its own `runAsUser`
+  isn't tied to `restricted-v2`, so its service account needs an SCC that allows that user.
+- The setting applies to every cluster this operator manages. Changing it later doesn't restart
+  existing pods.
+- Leave it off on other Kubernetes platforms.
+
+### Install from OperatorHub
+
+Install the `cockroachdb-operator-v2` package from OperatorHub. The `cockroachdb-certified` package is
+the legacy operator. The new one has the OpenShift and migration settings turned on and manages its
+own webhook certificates. It differs from this chart in a few ways:
+
+- It watches all namespaces. `watchNamespaces`, `appLabel` and the other values of this chart
+  don't apply. Don't run it next to another CockroachDB Operator.
+- It works only with `v1beta1` clusters and doesn't start while the `CrdbCluster` CRD still lists
+  `v1alpha1` in `status.storedVersions`.
+- It's certified for amd64 only.
+- OperatorHub lists it on OpenShift 4.14 and every later version, including versions that we don't
+  test. Try such a version on a test cluster first.
+- The operator reads its region from the `topology.kubernetes.io/region` label on its node. If your
+  nodes don't have that label, set the region on the Subscription:
+
+  ```yaml
+  spec:
+    config:
+      env:
+        - name: CLOUD_REGION
+          value: us-east-1
+  ```
+
+- Choose Manual approval for the Subscription if you want to decide when the operator is
+  [updated](#update-the-operator-from-operatorhub).
+
+### Update the operator from OperatorHub
+
+With Automatic approval, OLM updates the operator as soon as a new version is in the catalog. With
+Manual approval, OLM creates an InstallPlan and waits for you:
+
+1. Check that your CockroachDB clusters are healthy and that no migration is running. Keep the
+   CockroachDB version unchanged during the update.
+2. Find the InstallPlan and review the versions it installs. It can also contain updates for other
+   operators in the same namespace.
+
+   ```shell
+   $ kubectl get subscriptions.operators.coreos.com -n $NAMESPACE
+   $ SUBSCRIPTION=<subscription-name>
+   $ INSTALL_PLAN=$(kubectl get subscriptions.operators.coreos.com $SUBSCRIPTION -n $NAMESPACE \
+       -o jsonpath='{.status.installPlanRef.name}')
+   $ kubectl get installplans.operators.coreos.com $INSTALL_PLAN -n $NAMESPACE \
+       -o jsonpath='{.spec.clusterServiceVersionNames}'
+   ```
+
+3. Approve it:
+
+   ```shell
+   $ kubectl patch installplans.operators.coreos.com $INSTALL_PLAN -n $NAMESPACE \
+       --type merge -p '{"spec":{"approved":true}}'
+   ```
+
+4. Wait until the new CSV is `Succeeded` and the operator pods are ready. Then check that your
+   CockroachDB pods are ready and accept SQL connections.
+
+   ```shell
+   $ kubectl get clusterserviceversions.operators.coreos.com -n $NAMESPACE
+   $ kubectl rollout status deployment/cockroach-operator -n $NAMESPACE
+   ```
+
+### Before you upgrade OpenShift
+
+Upgrade one thing at a time. Finish and check any operator, CockroachDB or migration change before
+you upgrade OpenShift.
+
+If the operator came from OperatorHub, also check that the catalog of the new OpenShift version has
+the `cockroachdb-operator-v2` package. Each OpenShift version has its own catalog. If you mirror the
+catalog, mirror the new one first. This lists the operator versions in the OpenShift 5.0 catalog
+(requires `opm`, `jq` and a login to `registry.redhat.io`):
+
+```shell
+$ opm render registry.redhat.io/redhat/certified-operator-index:v5.0 \
+    | jq -r 'select(.schema == "olm.bundle" and .package == "cockroachdb-operator-v2") | .name'
+```
+
+If your operator version isn't in the list, first update the operator to a version that is. A listed
+version isn't always tested on that OpenShift version, so rehearse the upgrade on a test cluster.
+
+If you still run the legacy operator, check the `cockroachdb-certified` package in the same way.
+Version 2.18.7 is listed up to OpenShift 4.22. Before you upgrade to 5.0, update to a legacy version
+that is listed there or [migrate](../../../docs/migration/operator/controller_migration.md#openshift)
+to the CockroachDB Operator.
+
+After the OpenShift upgrade, check the Subscription, the operator pods and your CockroachDB clusters.
+
+### Use the Red Hat images
+
+The operator images are also certified in the Red Hat registry, for amd64 only. On arm64 nodes, use
+the default images. Using the Red Hat images takes all four values, because `image` alone changes
+only the operator:
+
+```yaml
+image:
+  registry: registry.connect.redhat.com/cockroachdb
+  repository: operator-v2
+relatedImages:
+  initContainer:
+    repository: operator-v2-init-container
+  inotifywait:
+    repository: operator-v2-cert-reloader
+```
+
+### Mirrored and disconnected clusters
+
+Mirror the operator, init container and cert reloader images, and set the values above to your
+registry. The CockroachDB image is separate. It isn't part of the OperatorHub bundle either. Mirror
+it as well and set it on the cluster, either by digest or by tag through an `ImageTagMirrorSet`. The
+operator needs no extra environment variables for it, unlike the legacy operator.
+
+To use a digest, get it from the Red Hat registry (requires `crane` and a login to
+`registry.connect.redhat.com`):
+
+```shell
+$ crane digest registry.connect.redhat.com/cockroachdb/cockroach:<version>
+```
+
+Then set the mirrored image in the values of the CockroachDB chart:
+
+```yaml
+cockroachdb:
+  crdbCluster:
+    image:
+      name: <your-registry>/cockroachdb/cockroach@<digest>
+```
+
+If you need certified images, pick a CockroachDB version that is listed in the
+[Red Hat catalog](https://catalog.redhat.com/software/containers/cockroachdb/cockroach/596691854b339a3561489ac2).
+The default version of the chart may not be there.
+
+[`images.txt`](../../images.txt) lists the default images of the charts, and
+[`mirror-images.sh`](../../../scripts/mirror-images.sh) copies them to your registry.
 
 ## Upgrade
 
@@ -50,6 +218,14 @@ Modify the required configuration in [`operator/values.yaml`](/cockroachdb-opera
 ```shell
 $ helm upgrade $CRDBOPERATOR ./cockroachdb-operator/charts/operator -n $NAMESPACE
 ```
+
+Upgrade the chart together with the operator image. Don't set a newer `image.tag` on an older chart,
+because a new operator version can need permissions that the older chart doesn't grant. For example,
+operator v1.3.0 needs access to EndpointSlices, which chart 1.2.0 doesn't have.
+
+Don't use `--reuse-values` when you move to a new chart version. It keeps the image tags of the old chart. Without it and without
+any `--set` or `-f`, Helm keeps the values you set before. If you change a value, pass your other
+values again too.
 
 ### Helm 4 server-side apply
 
@@ -370,7 +546,7 @@ immutable, which causes a brief operator restart.
 ### Step 1 — Run helm upgrade
 
 ```bash
-helm upgrade $CRDBOPERATOR ./cockroachdb-operator/charts/operator -n $NAMESPACE --reuse-values
+helm upgrade $CRDBOPERATOR ./cockroachdb-operator/charts/operator -n $NAMESPACE
 ```
 
 ### Step 2 — Remove stale cluster-scoped resources

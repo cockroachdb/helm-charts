@@ -1,7 +1,7 @@
 # Automatic Migration from Helm StatefulSet to CockroachDB Operator
 
-> These guides are available to read in the
-> [CockroachDB documentation](https://www.cockroachlabs.com/docs/stable/migrate-cockroachdb-kubernetes-helm).
+> The [CockroachDB documentation](https://www.cockroachlabs.com/docs/stable/migrate-cockroachdb-kubernetes-helm)
+> has a shorter version. This guide is the detailed reference and describes operator v1.3.0.
 
 This guide covers the automatic migration of a CockroachDB cluster managed via a Helm
 StatefulSet to the CockroachDB Operator.
@@ -22,12 +22,12 @@ Before starting migration, verify your cluster configuration is supported.
 | Feature | Supported | Notes |
 |---|---|---|
 | Self-signer certs (Helm built-in) | Yes | Existing CA reused. Custom DNS/IP SANs preserved and join names added |
-| cert-manager certs | Yes | Certificate CR updated with join service DNS SANs. Issuer references preserved |
+| cert-manager certs | Yes | Found by the Certificate names `<name>-node` and `<name>-root-client` or `<name>-root`, which the legacy chart uses. Certificate CR updated with join service DNS SANs. Issuer references preserved |
 | User-provided certs (`tls.certs.provided`) | Yes | Without a CA signing key, pods mount the supplied Secrets and certificates must already cover the join names. A source with `ca.key` can use self-signed regeneration |
 | Insecure clusters (TLS disabled) | Yes | Detected from `--insecure` flag. Cert migration phase skipped entirely |
-| WAL failover (dedicated PVC) | Yes | Detected from `failover*` VolumeClaimTemplate and `--wal-failover` flag |
+| WAL failover (dedicated PVC) | Yes | Detected from `failover*` VolumeClaimTemplate and `--wal-failover` flag. The flag has to use the volume's mount path. See [WAL failover path](#wal-failover-path) |
 | Dedicated logs PVC (`logsdir` / `logs-dir`) | Yes | VolumeClaimTemplate and mount path preserved as LogsStore |
-| PCR (virtualized/standby) | Yes | Detected from `{name}-init` Job args (`--virtualized`, `--virtualized-empty`) |
+| PCR (virtualized/standby) | Yes | Detected from `{name}-init` Job args (`--virtualized`, `--virtualized-empty`). See [physical cluster replication](#physical-cluster-replication) |
 | Custom service account | Yes | Preserved with `create: false` |
 | Custom start flags | Partial | Known operator-managed flags (`--join`, `--listen-addr`, `--certs-dir`, etc.) are excluded. All others preserved in `startFlags.upsert` |
 | Multi-region | Yes | Requires `migration-regions` annotation with all regions before starting |
@@ -35,6 +35,35 @@ Before starting migration, verify your cluster configuration is supported.
 | ServiceMonitor / PodMonitor | No | Not handled by migration. Must be recreated manually after migration to match new pod labels |
 | NetworkPolicy | No | Must be recreated manually if present |
 | Log-config Secret | Yes | Automatically converted to ConfigMap (operator uses ConfigMaps, Helm uses Secrets) |
+
+### WAL failover path
+
+Operator v1.3.0 mounts the failover volume at the path in `--wal-failover`. If that path is a
+subdirectory of the volume, or a relative path, the migrated node starts with an empty WAL
+directory. Use the volume's mount path instead. In the legacy chart that is `/cockroach/` followed by
+`conf.wal-failover.persistentVolume.path`, for example `/cockroach/cockroach-failover`.
+
+Change `conf.wal-failover.value` before you start the migration:
+
+- **Relative path.** Set it to `path=<mount-path>` and wait for the rollout.
+- **Subdirectory.** Set it to `path=<mount-path>,prev_path=<old-path>` and wait for the rollout.
+  Without `prev_path`, CockroachDB doesn't start. Then set it to `path=<mount-path>` and wait for the
+  second rollout. Don't migrate while `prev_path` is still set.
+
+## OpenShift
+
+Skip this section if you don't run on OpenShift.
+
+- You can run this migration with the operator installed through Helm or from OperatorHub. See
+  [Step 4](#step-4-install-cockroachdb-operator-with-migration-enabled).
+- Use OpenShift 4.17 or later and operator v1.3.0 or later.
+- The data volumes need storage that applies `fsGroup`. Check `fsGroupPolicy` on the `CSIDriver` of
+  your storage class. `File` and `ReadWriteOnceWithFSType` work. With `None`, NFS or `hostPath`,
+  the replacement pods can fail with permission denied on the data directory.
+- Replacement pods keep the security context of your StatefulSet, including its `runAsUser`. They run
+  under the same SCC as before, so leave the SCC access of the StatefulSet's service account in place
+  during and after the migration. If your StatefulSet doesn't set `runAsUser` and the operator runs
+  with `openshiftSCCCompatibility`, the new pods run under `restricted-v2`.
 
 ## Before You Begin
 
@@ -46,7 +75,10 @@ source before touching the real cluster.
 Do not upgrade the CockroachDB Operator or change the database image, version, replicas or chart
 configuration while migration is unfinished. Mid-migration upgrades are not supported.
 Finish migration or roll it back first. Pause GitOps or other writers that could restore
-source replicas or overwrite certificate changes.
+source replicas or overwrite certificate changes. If a tool such as Argo CD or Terraform owns the
+node Certificate, add the join names to `dnsNames` there, or its next sync removes them.
+
+Don't write to the CrdbCluster from `start` until `Complete`, except where this guide tells you to.
 
 Migration preserves the source `--cluster-name` and `--disable-cluster-name-verification`
 settings, including a cluster name evaluated by the source shell command. Keep these
@@ -56,6 +88,16 @@ Before starting:
 
 - Check database health as well as pod readiness. No rollout, image or version change may
   be pending. Migration uses the source StatefulSet template, not an unfinished rollout.
+- For a multi-region cluster, migrate one region at a time and finish it through Step 13. Check
+  that every region is healthy before each `start`.
+- Compare the locality your nodes run with to your zone configurations. Migration keeps the
+  locality of each source pod, but it can't restore one that is already missing:
+
+  ```bash
+  kubectl exec $STS_NAME-0 -n $NAMESPACE -c db -- \
+    sh -c 'tr "\0" "\n" < /proc/1/cmdline' | grep -A1 -e '--locality'
+  ```
+
 - Resolve the full region topology and include the region this operator reconciles.
   For a single-region source, the region comes from the StatefulSet's
   `crdb.cockroachlabs.com/regionCode` annotation, then the source `--locality` region
@@ -86,8 +128,8 @@ Before starting:
 - The operator needs `get` on `cert-manager.io/certificates` to discover certificate
   ownership when cert-manager CRDs are installed, including self-signed sources and
   Helm-provided certificates. cert-manager sources also need `patch` to add join names.
-  Insecure sources do not need it. Use the operator chart or standalone bundle from
-  this release; both grant these permissions.
+  Insecure sources do not need it. Every way to install the operator grants these
+  permissions.
 
 If legacy operators also manage clusters in this Kubernetes cluster, rehearse namespace
 scoping during installation. Check `WATCH_NAMESPACE` (`watchNamespaces` in chart values),
@@ -109,7 +151,12 @@ Verify the following before starting migration:
 - [ ] **If using `tls.certs.provided` (user-provided certs)**: Your certificates include join
   service DNS SANs (`{cluster-name}-join`, `{cluster-name}-join.{namespace}`,
   `{cluster-name}-join.{namespace}.svc.cluster.local`). The controller cannot regenerate
-  certificates when the CA private key is not available.
+  certificates when the CA private key is not available. The same applies if cert-manager issues
+  these Secrets from a Certificate with another name than `<name>-node`. Migration then uses the
+  Secrets as they are, so add the join names to that Certificate before you start.
+- [ ] **If using cert-manager through the chart**: Set
+  `tls.certs.certManagerIssuer.additionalDnsNames` to the same join names. Migration adds them to
+  the Certificate itself, but a later `helm upgrade` of the legacy chart would remove them.
 - [ ] **If using `tls.certs.provided` with `tls.certs.tlsSecret: false`**: Add Kubernetes TLS
   keys (`tls.crt`, `tls.key`, `ca.crt`) to the Secrets before starting migration. Keep the
   original raw keys too, since source pods and rollback still need them. The controller
@@ -288,6 +335,15 @@ No ongoing rolling updates, scale operations, or pending evictions.
 Install the operator with migration enabled. This registers the migration controller
 which watches for the `crdb.io/migrate` label.
 
+**From OperatorHub (OpenShift).** You can install the certified operator from
+OperatorHub instead of running the Helm commands in this step. Migration is already enabled. Read
+[Install from OperatorHub](../../../cockroachdb-operator/charts/operator/README.md#install-from-operatorhub)
+first, choose Manual approval, and don't approve an upgrade while a migration is running. If a
+legacy operator still runs anywhere in this Kubernetes cluster, use Helm. Wait until the CSV reaches
+`Succeeded`, then go to [Step 5](#step-5-start-migration).
+
+**With Helm.** On OpenShift, add `--set openshiftSCCCompatibility=true` to the commands below.
+
 For a new operator installation managed by GitOps, set `selfSignedOperatorCerts=true` so
 the operator manages its webhook TLS Secret instead of Helm generating it during renders.
 This setting is separate from database TLS. Choose it before installation. For an existing
@@ -309,7 +365,7 @@ helm upgrade --install crdb-operator ./cockroachdb-operator/charts/operator \
 Verify the operator is running and CRDs are available:
 
 ```bash
-kubectl get pods -l app=cockroachdb-operator -n $NAMESPACE
+kubectl rollout status deployment/cockroach-operator
 kubectl get crd crdbclusters.crdb.cockroachlabs.com
 
 # Verify both API versions are accessible (conversion webhook is active)
@@ -373,12 +429,12 @@ Key things to monitor in the DB Console:
 ### CockroachDB Health Checks
 
 The controller performs these checks automatically between each node migration, but you can
-verify manually:
+verify manually. Once a pod is replaced, you can ask it about the whole cluster:
 
 ```bash
-# During migration, STS pods use container name "db". After migration, CrdbNode pods use "cockroachdb"
+# Replaced pods use container name "cockroachdb". The highest index is replaced first.
 # Verify ranges_underreplicated is 0 for every node and count the is_live=true rows.
-kubectl exec $STS_NAME-0 -n $NAMESPACE -c db -- \
+kubectl exec $STS_NAME-<index> -n $NAMESPACE -c cockroachdb -- \
   /cockroach/cockroach node status --ranges --format table \
   --certs-dir=/cockroach/cockroach-certs
 ```
@@ -388,7 +444,17 @@ automatically. For the direct SQL diagnostic alternative and its
 `allow_unsafe_internals` and UA routing requirements, see
 [Inspect cluster health manually](../../../cockroachdb-operator/charts/operator/README.md#inspect-cluster-health-manually).
 For insecure clusters, replace `--certs-dir=/cockroach/cockroach-certs` with
-`--insecure`.
+`--insecure`. On those, the command also works on source pods, with `-c db`.
+
+On a TLS cluster, the source pods don't have a root client certificate, so read their metrics
+instead. Check every pod, because each one counts only the ranges it leads:
+
+```bash
+kubectl port-forward $STS_NAME-0 8080 -n $NAMESPACE
+# In another terminal.
+curl -sk 'https://localhost:8080/_status/vars?cluster=system' \
+  | grep -E '^(ranges_underreplicated|liveness_livenodes)'
+```
 
 ### Watch migration status
 
@@ -770,8 +836,30 @@ spec:
 '
 ```
 
-If you are using the standard `topology.kubernetes.io/*` labels, the kubebuilder defaults
-are correct and no action is needed.
+The defaults map the standard `topology.kubernetes.io/region` and `topology.kubernetes.io/zone`
+labels to `region` and `zone`.
+
+When `cloudProvider` is set, the operator adds it to every mapped value, also to mappings you set
+yourself. `us-east-1` becomes `aws-us-east-1`. Zone configurations, survival goals and primary
+regions that use the plain name then stop matching. To keep the values of your node labels, turn
+the prefix off:
+
+```bash
+kubectl patch crdbclusters.v1beta1.crdb.cockroachlabs.com $STS_NAME -n $NAMESPACE --type merge \
+  -p '{"spec":{"template":{"spec":{"noCloudPrefixedLocalities":true}}}}'
+```
+
+When to do that:
+
+- The source has no `--locality`: after Finalization completes and before you delete the
+  StatefulSet in Step 7, so the nodes start with the right values at handoff.
+- The source has `--locality`: before you remove the flag. The prefix doesn't affect an explicit
+  `--locality`.
+
+Changing this setting or the mappings restarts the nodes one at a time. Set
+`cockroachdb.crdbCluster.noCloudPrefixedLocalities` in your chart values as well. `export-values`
+includes it. Afterwards, compare the `locality` column of `cockroach node status` with your zone
+configurations.
 
 ## Step 13: Run Helm Upgrade with CockroachDB Chart
 
@@ -914,7 +1002,9 @@ deletes it only when migration created it, identified by
 `<name>-ca-crt` is copied once from the source CA. A chart self-signer cluster switches to the
 chart's synced CA ConfigMap at adoption. With cert-manager or external certificates, update
 `<name>-ca-crt` yourself after the CA is renewed, before nodes pick up certificates signed by
-the new CA.
+the new CA. During the switch it has to contain both the old and the new CA until every node
+certificate is reissued. If you use trust-manager, a `Bundle` that writes to `<name>-ca-crt` can
+keep it current.
 
 ### Legacy chart TLS options
 
@@ -1048,6 +1138,18 @@ spec, CrdbNodes, live pod volumes and other workloads or GitOps configuration be
 optionally deleting it. External-certificate sources can still use `<name>-ca-crt`, so keep
 it while referenced. Certificate mode changes belong after migration and should be
 rehearsed separately.
+
+---
+
+## Physical cluster replication
+
+Migrate the primary and the standby separately, one at a time, and don't cut over during a
+migration. Check the replication job and its lag before and after each one, because migration
+doesn't check the stream.
+
+Keep the `<name>-init` Job until handoff. Migration reads from it whether the cluster was
+initialized as a primary or a standby. The resulting `virtualCluster.mode` only records that. It
+doesn't change after a cutover, and changing it doesn't promote or demote a cluster.
 
 ---
 
@@ -1220,6 +1322,13 @@ kubectl label sts $STS_NAME crdb.io/migrate=start --overwrite -n $NAMESPACE
 See [insecure clusters](#insecure-clusters) for the required adoption values and checks.
 Keep TLS disabled throughout migration, adoption and later upgrades.
 
+### Migration topology must include the operator's region
+
+The message lists the regions migration found and the region of the operator. The operator's region
+has to be one of them.
+Check the region annotation, `cloudRegion` and the node label. The code has to use the format of
+your provider, such as `us-east-1` on AWS, `us-east1` on GCP or `eastus` on Azure.
+
 ### Under-replicated Ranges
 
 If health checks report under-replicated ranges, wait for replication to catch up. The
@@ -1227,8 +1336,8 @@ controller retries every 10 seconds. If ranges remain under-replicated for 10 mi
 migration pauses.
 
 ```bash
-# StatefulSet pods use -c db. Migrated CrdbNode pods use -c cockroachdb.
-kubectl exec $STS_NAME-0 -n $NAMESPACE -c db -- \
+# Use a pod that was already replaced. For source pods, see the health checks in Step 6.
+kubectl exec $STS_NAME-<index> -n $NAMESPACE -c cockroachdb -- \
   /cockroach/cockroach node status --ranges --format table \
   --certs-dir=/cockroach/cockroach-certs
 ```

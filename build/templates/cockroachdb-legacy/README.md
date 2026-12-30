@@ -99,7 +99,7 @@ There are 3 ways to configure a secure cluster, with this chart. This all relate
 
 #### Self-signer
 
-For instructions on using self-signer to provision certificates for the statefulset-based Helm chart, see the [Installation of statefulset-based Helm Chart with self-signer](../docs/certificate-management/self-signer.md#Installation-of-statefulset-based-helm-chart-with-self-signer) section in the documentation.
+For instructions on using self-signer to provision certificates for the statefulset-based Helm chart, see the [Installation of statefulset-based Helm Chart with self-signer](../docs/certificate-management/self-signer.md#installation-of-statefulset-based-helm-chart-with-self-signer) section in the documentation.
 
 ##### Additional Subject Alternative Names (SANs) for Load Balancers
 
@@ -170,7 +170,7 @@ By enabling `tls.certs.tlsSecret` the tls secrets are projected on to the correc
 
 #### Cert-manager
 
-For instructions on using cert-manager to provision certificates for the statefulset-based Helm chart, see the [Installation of statefulset-based Helm Chart with Cert Manager](../docs/certificate-management/cert-manager.md#Installation-of-statefulset-based-helm-chart-with-cert-manager) section in the documentation.
+For instructions on using cert-manager to provision certificates for the statefulset-based Helm chart, see the [Installation of statefulset-based Helm Chart with Cert Manager](../docs/certificate-management/cert-manager.md#installation-of-statefulset-based-helm-chart-with-cert-manager) section in the documentation.
 
 ##### Additional Subject Alternative Names (SANs)
 
