@@ -218,6 +218,12 @@ cockroachdb:
 
 For multi-region cluster deployments, ensure the required networking is setup which allows for service discovery across regions. Also, ensure that the same CA cert is used across all the regions.
 
+CockroachDB nodes find each other at `<service>.<namespace>.svc.<domain>`, using the `clusterDomain` and `regions[].domain` values. The chart doesn't configure DNS, so each Kubernetes cluster must resolve these names for every region. Look up the join Service of each region from a pod in every cluster before you install or upgrade.
+
+On GKE:
+- Give each region its own domain, as in the example below. On GKE 1.36 and later, `stubDomains` entries in the `kube-dns` ConfigMap no longer work for zones under `cluster.local`, such as `us-east1.svc.cluster.local`.
+- If you run your own CoreDNS in place of `kube-dns`, turn off NodeLocal DNSCache. It sends only `cluster.local` names to your CoreDNS, and new Standard clusters on GKE 1.34.1 and later run it by default.
+
 For each region, modify the `regions` configuration of [`cockroachdb/values.yaml`](/cockroachdb-operator/charts/cockroachdb/values.yaml) and perform `helm install` as above against the respective Kubernetes cluster.
 
 While applying `helm install` in a given region:

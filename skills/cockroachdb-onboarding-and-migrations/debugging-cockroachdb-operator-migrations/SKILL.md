@@ -4,7 +4,7 @@ description: Debugs CockroachDB Operator migration scenarios, including Helm Sta
 compatibility: CockroachDB Helm v2 charts and CockroachDB Operator resources, including crdb.cockroachlabs.com/v1alpha1 and v1beta1. Requires read access to the CockroachDB namespace and operator namespace. Final source StatefulSet deletion must be explicitly approved by the customer.
 metadata:
   author: cockroachdb
-  version: "1.1"
+  version: "1.2"
 ---
 
 # Debugging CockroachDB Operator Migrations
@@ -152,10 +152,12 @@ kubectl -n "$CRDB_NAMESPACE" get sts "$SOURCE_STS" -o json | jq '{
   labels: .metadata.labels, annotations: .metadata.annotations,
   retention: .spec.persistentVolumeClaimRetentionPolicy}'
 kubectl -n "$CRDB_NAMESPACE" get events -o json | jq '[.items[] |
-  select(.reason | test("^(MigrationPaused|MigrationBlocked|MigrationSourceUnreadable|MigrationSourceLost|RollbackSourceLost|DegradedHandoff|UnsupportedStartFlags|UnreadableStartCommand|DynamicStartFlag)$")) |
+  select(.reason | test("^(MigrationPaused|MigrationBlocked|MigrationSourceUnreadable|MigrationSourceLost|RollbackSourceLost|DegradedHandoff|UnsupportedStartFlags|UnreadableStartCommand|DynamicStartFlag|MigrationStarted|MigrationSummary|WebhookMatchPolicy|WebhookCheckSkipped|CertManagerIgnored|LocalityUnknown|TemplateFlagsDiffer|HandoffBlocked|CompletionLabelRejected)$")) |
   {time: (.lastTimestamp // .eventTime), reason, message, involvedObject}]'
 kubectl -n "$OPERATOR_NAMESPACE" logs -l app=cockroach-operator --all-containers --prefix --max-log-requests=20 --since=30m --tail=1000
 ```
+
+A wait can fill in only `message` and leave `lastError` empty, so always read both. `MigrationSummary` appears once `Init` passes and says which certificates migration uses, where the locality comes from and which keys the log ConfigMap has. Operator versions before 1.4.0 don't emit it.
 
 For a legacy source, also inspect labels through `crdbclusters.v1alpha1.crdb.cockroachlabs.com`. `skip-reconcile=true` must be explicitly set before `migrate=start`. The controller waits and never opts the user in. Keep `--enable-migration` enabled while legacy operator clusters exist. Recommend legacy operator 2.18.7. 2.18.6 is the coexistence minimum.
 
@@ -196,21 +198,61 @@ check, use OpenSSL 3 with `-checkhost` and require the output to say
 with macOS does not support `-checkhost` or `-ext`.
 
 - Self-signed sources regenerate certificates and retain existing DNS and IP SANs. Legacy operator source Secrets remain for rollback. Replacements use generated Secrets. Legacy Helm pods keep their old mounted certificate until restarted.
-- cert-manager sources add join names to the existing Certificate without changing its issuer or custom names. The operator needs `get` and `patch` on `cert-manager.io/certificates`. Nonexternal TLS sources can need `get` even when self-signed, because the operator probes for cert-manager ownership when its CRD exists.
+- cert-manager sources add join names to the existing Certificate without changing its issuer or custom names. The controller finds the Certificate through the `cert-manager.io/certificate-name` annotation on the mounted Secret, so its name doesn't matter. If that Certificate was deleted, migration waits for it. The operator needs `get` and `patch` on `cert-manager.io/certificates`. Nonexternal TLS sources can need `get` even when self-signed, because the operator probes for cert-manager ownership when its CRD exists.
 - External sources must already cover the join FQDN. Migration cannot regenerate them. Explicit legacy external-Secret sources bypass cert-manager discovery.
 - Full key/pair, trust, usage, and join validation runs at certificate migration completion. Pod migration checks the join name again. The controller does not validate certificate subject identities.
 
-Collect deployment args, images and running image digests for both operators. Discover the legacy operator namespace/deployment first. Run the same inventory used in Step 1 there. Check namespace scope, webhooks and RBAC when multiple legacy operators coexist. For webhook issues, inspect the conversion service endpoints, CRD conversion configuration, and admission `matchPolicy=Exact`.
+Collect deployment args, images and running image digests for both operators. Discover the legacy operator namespace/deployment first. Run the same inventory used in Step 1 there. Check namespace scope, webhooks and RBAC when multiple legacy operators coexist. For webhook issues, inspect the conversion service endpoints, CRD conversion configuration, and admission `matchPolicy`. Every webhook that handles `v1alpha1` and whose selectors match the cluster has to use `Exact`, also for a Helm source when a legacy operator runs elsewhere in the Kubernetes cluster:
+
+```bash
+kubectl get validatingwebhookconfigurations,mutatingwebhookconfigurations -o json | jq '[.items[] |
+  {kind, name: .metadata.name, labels: .metadata.labels, webhooks: [.webhooks[]? |
+    select(any(.rules[]?; (.apiGroups // []) | index("crdb.cockroachlabs.com"))) |
+    {name, matchPolicy, namespaceSelector, objectSelector, failurePolicy, service: .clientConfig.service, rules}]} |
+  select(.webhooks | length > 0)]'
+```
+
+Compare locality before removing source pods and again before handoff. Read what a source pod runs with, and what the nodes report:
+
+```bash
+kubectl -n "$CRDB_NAMESPACE" exec <source-pod> -c db -- sh -c 'tr "\0" "\n" < /proc/1/cmdline' | grep -A1 -e '--locality'
+kubectl -n "$CRDB_NAMESPACE" exec <replaced-pod> -c cockroachdb -- /cockroach/cockroach node status --format table --certs-dir=/cockroach/cockroach-certs
+```
+
+A source without `--locality` gets `region` and `zone` from `localityMappings` at handoff. Operator 1.4.0 and later set `noCloudPrefixedLocalities` then, so the values match the node labels. Earlier versions add a `<provider>-` prefix when `cloudProvider` is set, unless the user sets that field. Compare them with the zone configurations before the StatefulSet is deleted.
+
+### OpenShift
+
+On OpenShift, also find out how each operator was installed. OLM can revert manual changes to the resources it manages.
+
+```bash
+kubectl get subscriptions.operators.coreos.com,installplans.operators.coreos.com,clusterserviceversions.operators.coreos.com --all-namespaces | grep -i cockroach
+kubectl -n "$OPERATOR_NAMESPACE" get deploy cockroach-operator -o json | jq '[.spec.template.spec.containers[].env[]? | select(.name == "OPENSHIFT_SCC_COMPATIBILITY" or .name == "CLOUD_REGION")]'
+kubectl -n "$CRDB_NAMESPACE" get pods -o json | jq '[.items[] | {
+  name: .metadata.name, admittedSCC: .metadata.annotations["openshift.io/scc"],
+  requiredSCC: .metadata.annotations["openshift.io/required-scc"],
+  serviceAccount: .spec.serviceAccountName, securityContext: .spec.securityContext,
+  containers: [.spec.containers[] | {name, securityContext}]}]'
+```
+
+- The `cockroachdb-operator-v2` package can't migrate a legacy operator source, and doesn't start while `v1alpha1` is in the CRD's `storedVersions`. The `cockroachdb-certified` package is the legacy operator.
+- During migration, the legacy Subscription should be on Manual approval with no newly approved InstallPlan.
+- Pods admitted under `restricted-v2` should have user and group IDs from the namespace range. A pod with its own `runAsUser` isn't tied to `restricted-v2`.
+- Permission denied on the data directory usually means that the storage doesn't apply `fsGroup`. Check `fsGroupPolicy` on the `CSIDriver`.
 
 ## Step 4: Choose One Recovery Action
 
 | Live symptom | Meaning | Single next action |
 |---|---|---|
 | No target yet, source is healthy, prerequisite message | Migration has not disrupted the source | Fix the named prerequisite. Do not repeatedly relabel |
+| Active phase, `message` starts with a wait for a webhook, Certificate or start flag | The controller needs a correction and checks again by itself | Fix what the message names, where it is defined. Do not relabel |
 | Active phase, health wait, intent `in-progress` | Controller is still waiting | Inspect the unhealthy node/pod and wait within the reported deadline |
-| `Stopped`, label `stopped`, `MigrationPaused` | A health deadline expired | Fix `lastError`, then resume the recorded direction |
+| `Stopped`, label `stopped`, `MigrationPaused` | A deadline expired, or something needs a correction | Fix what `message` and `lastError` name, then resume the recorded direction |
 | `Stopped`, label `stopped`, no pause event | A user stop or another pause was recorded | Read the message and `settledPhase`, then resume only after the cause is resolved |
-| Stop or rollback waits on source readiness and logs confirm a source pod was drained | The source process may need a restart | Verify the source StatefulSet still desires and owns that pod, its PVCs are intact, the other nodes are healthy and no ranges are under-replicated. Restart only that pod and wait for Ready. A stopped migration still needs an explicit resume in its recorded direction |
+| Stop or rollback waits on source readiness and logs confirm a source pod was drained | The source process needs a restart | Operator 1.4.0 and later restarts the pod itself once every other member is ready, so repair the member that the message or the operator log names. On earlier versions, verify the source StatefulSet still desires and owns that pod, its PVCs are intact, the other nodes are healthy and no ranges are under-replicated. Restart only that pod and wait for Ready. A stopped migration still needs an explicit resume in its recorded direction |
+| Paused, message names a locality tier | A replacement would run, or runs, without the locality of its source pod | Correct the setting the message names, then `start` |
+| StatefulSet deleted, `crdb.io/migrate` on the CrdbCluster isn't `complete`, usually with `WebhookMatchPolicy`, `HandoffBlocked` or `CompletionLabelRejected` | The handoff is held, or only its label write was refused | Fix what `message` and `lastError` name, where it is defined. The controller finishes by itself. Never edit `skip-reconcile` or the `migrate` label |
+| `WebhookCheckSkipped`, `LocalityUnknown` or `CertManagerIgnored` | Migration continues, but something wasn't checked or won't renew | Check it by hand before the StatefulSet is deleted |
 | Contention pause | Another writer restored a released source member | Stop that writer, scale the source to the message's unreplaced count, then resume |
 | `phase=Stopped`, `settledPhase=RollbackInProgress` | Rollback is the saved direction | After fixing the blocker, set `migrate=rollback`. Never `start` |
 | `MigrationSourceUnreadable` | Source read failed, not proof it was deleted | Restore API access and inspect the source before any deletion or relabel |

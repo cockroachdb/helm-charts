@@ -357,7 +357,7 @@ kubectl -n "$CRDB_NAMESPACE" get crdbclusters.v1beta1.crdb.cockroachlabs.com "$C
   migration: (.status.migration | {phase, settledPhase, message, lastError, migratedNodes, totalPods})
 }' > "$MIGRATION_PACKET/migration-state.json"
 kubectl -n "$CRDB_NAMESPACE" get events -o json | jq '[.items[] |
-  select(.reason | test("^(MigrationPaused|MigrationBlocked|MigrationSourceUnreadable|MigrationSourceLost|RollbackSourceLost|DegradedHandoff|UnsupportedStartFlags|UnreadableStartCommand|DynamicStartFlag|MigrationStarted)$"))]
+  select(.reason | test("^(MigrationPaused|MigrationBlocked|MigrationSourceUnreadable|MigrationSourceLost|RollbackSourceLost|DegradedHandoff|UnsupportedStartFlags|UnreadableStartCommand|DynamicStartFlag|MigrationStarted|MigrationSummary|WebhookMatchPolicy|WebhookCheckSkipped|CertManagerIgnored|LocalityUnknown|TemplateFlagsDiffer|HandoffBlocked|CompletionLabelRejected)$"))]
 ' > "$MIGRATION_PACKET/migration-events.json"
 kubectl -n "$CRDB_NAMESPACE" get pods -o yaml > "$MIGRATION_PACKET/pods.yaml"
 kubectl get validatingwebhookconfigurations,mutatingwebhookconfigurations -o json | jq '[.items[] |

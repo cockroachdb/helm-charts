@@ -1,7 +1,7 @@
 # Automatic Migration from Legacy Operator to CockroachDB Operator
 
 > The [CockroachDB documentation](https://www.cockroachlabs.com/docs/stable/migrate-cockroachdb-kubernetes-operator)
-> has a shorter version. This guide is the detailed reference and describes operator v1.3.0.
+> has a shorter version. This guide is the detailed reference and describes operator v1.4.0.
 
 This guide covers the automatic migration of a CockroachDB cluster managed by the legacy
 operator (v1alpha1 CrdbCluster) to the CockroachDB Operator (v1beta1 CrdbCluster
@@ -23,13 +23,13 @@ Before starting migration, verify your cluster configuration is supported.
 | Feature | Supported | Notes |
 |---|---|---|
 | Self-signer certs (operator built-in) | Yes | Regenerated with join service DNS SANs. Originals preserved |
-| cert-manager certs | Yes | Only if the Certificates are named `<name>-node` and `<name>-root-client` or `<name>-root`. Certificate CR updated with join service DNS SANs. Issuer references preserved. See [which certificates migration uses](#which-certificates-migration-uses) |
+| cert-manager certs | Yes | Found through the Secrets the pods mount, whatever the Certificates are called. Join names are added to the node Certificate. Issuer references preserved. See [which certificates migration uses](#which-certificates-migration-uses) |
 | External certs (user-provided secrets) | Yes | Secret references preserved as ExternalCertificates |
 | Custom `NodeTLSSecret` / `ClientTLSSecret` | Yes | CrdbNode pods mount user's secrets directly. Cert regeneration skipped (see prerequisites) |
 | Insecure clusters (TLS disabled) | Yes | Detected from `--insecure` flag. Cert migration phase skipped entirely |
-| WAL failover (dedicated PVC) | No | WAL failover detection only runs for Helm migrations. Not supported for operator path |
-| Dedicated logs PVC (`logsdir` / `logs-dir`) | No | LogsStore detection only runs for Helm migrations. Not supported for operator path |
-| PCR (virtualized/standby) | No | PCR detection only runs for Helm migrations (init job pattern). Not supported for operator path |
+| WAL failover (dedicated PVC) | Not applicable | The legacy operator can't configure it. You can add it to the CrdbCluster after handoff |
+| Dedicated logs PVC (`logsdir` / `logs-dir`) | Not applicable | The legacy operator can't configure it. You can add it to the CrdbCluster after handoff |
+| PCR (virtualized/standby) | Not applicable | The legacy operator can't configure it |
 | Custom service account | Yes | Preserved with `create: false` |
 | Custom start flags / `additionalArgs` | Partial | Known operator-managed flags excluded. `additionalArgs` converted to `startFlags.upsert` |
 | `cache` / `max-sql-memory` | Yes | Converted to start flags |
@@ -37,7 +37,7 @@ Before starting migration, verify your cluster configuration is supported.
 | Ingress | Partial | v1alpha1 ingress config preserved as annotation on v1beta1. Ingress resources not modified. Manual adoption required |
 | ServiceMonitor / PodMonitor | No | Not handled by migration. Must be recreated manually to match new pod labels |
 | NetworkPolicy | No | Must be recreated manually if present |
-| Log ConfigMap key format | Yes | `logging.yaml` key automatically renamed to `logs.yaml` (reversed on rollback) |
+| Log ConfigMap | Yes | The `logging.yaml` key is copied to `logs.yaml`. Both keys stay, also after a rollback |
 
 ## OpenShift
 
@@ -48,7 +48,7 @@ Skip this section if you don't run on OpenShift.
   also if the legacy operator came from OperatorHub. The OperatorHub version of the CockroachDB
   Operator works only with `v1beta1` clusters and doesn't start while `v1alpha1` clusters exist.
   You can [move to it](#move-the-operator-to-operatorhub-on-openshift) after the migration.
-- Use OpenShift 4.17 or later and operator v1.3.0 or later.
+- Use OpenShift 4.17 or later, and operator v1.4.0 or later for the behavior this guide describes.
 - Don't upgrade OpenShift during the migration. Legacy operator 2.18.7 is in OperatorHub up to
   OpenShift 4.22, so migrate before you upgrade to 5.0, or first update to a legacy version that is
   listed for 5.0.
@@ -78,9 +78,9 @@ Finish migration or roll it back first.
 
 Don't write to the CrdbCluster from `start` until `Complete`, through v1alpha1 or v1beta1, except
 where this guide tells you to. That includes GitOps syncs and `kubectl apply` of the legacy
-manifest. A write through v1alpha1 drops settings that exist only in v1beta1, such as
-`localityMappings` and `noCloudPrefixedLocalities`. Pause those tools, and anything else that could
-restore source replicas or overwrite certificate changes.
+manifest, which can still reset some migrated settings. Pause those tools, and anything else that
+could restore source replicas or overwrite certificate changes. If you have to apply a v1alpha1
+manifest, use your own source manifest. One exported from the live cluster can bring old values back.
 
 If a tool such as Argo CD, Terraform or Helm owns an object that this guide or the migration
 changes, make the change in that tool, or its next sync reverts it:
@@ -89,7 +89,6 @@ changes, make the change in that tool, or its next sync reverts it:
 |---|---|---|
 | Legacy operator webhooks | `matchPolicy: Exact` | Set it in the manifest. Leaving the field out restores `Equivalent` |
 | CrdbCluster | `crdb.io/skip-reconcile`, `crdb.io/migrate`, certificate Secrets | Pause syncs until `Complete`, then switch the manifest to `v1beta1` with server-side apply |
-| Log ConfigMap | Key `logging.yaml` renamed to `logs.yaml` | Declare both keys with the same content before `start`. If a sync removes `logs.yaml`, migrated nodes can't restart |
 | cert-manager node Certificate | Join names in `dnsNames` | Add the join names to the manifest |
 
 To find the owner of an object, run `kubectl get <kind> <name> -n <namespace> -o yaml
@@ -100,7 +99,8 @@ Before starting:
 - Check database health as well as pod readiness. No rollout, image or version change may
   be pending. Migration uses the source StatefulSet template, not an unfinished rollout.
 - For a multi-region cluster, migrate one region at a time and finish it through Step 11. Check
-  that every region is healthy before each `start`.
+  that every region is healthy before each `start`. The controller checks only the pods in its own
+  region before it removes the first one.
 - Compare the locality your nodes run with to your zone configurations. Migration keeps the
   locality of each source pod, but it can't restore one that is already missing:
 
@@ -169,8 +169,8 @@ Verify the following before starting migration:
 - [ ] You have the `regionCode` and `cloudProvider` values for your cluster (see Step 4).
 - [ ] You have reviewed the Compatibility table above and confirmed your configuration is supported.
 - [ ] The legacy operator is accessible and running (required for rollback capability).
-- [ ] Patch the legacy operator's validating and mutating webhooks to use
-  `matchPolicy: Exact` before enabling migration (see Coexistence section in Step 5).
+- [ ] The legacy operator's validating and mutating webhooks use `matchPolicy: Exact` (see
+  Coexistence section in Step 5). Migration waits until they do.
 - [ ] **If using custom `NodeTLSSecret` / `ClientTLSSecret`**: Your certificates include join
   service DNS SANs (`{cluster-name}-join`, `{cluster-name}-join.{namespace}`,
   `{cluster-name}-join.{namespace}.svc.cluster.local`). The migration controller cannot
@@ -186,7 +186,7 @@ Verify the following before starting migration:
   references are mounted directly without regeneration.
 - Reuses existing RBAC resources and creates missing ones, with namespace-qualified names
   for cluster-scoped resources. Existing source Roles and RoleBindings stay unchanged.
-- Migrates ConfigMap key format (`logging.yaml` to `logs.yaml`).
+- Copies the `logging.yaml` key of the log ConfigMap to `logs.yaml`.
 - Converts v1alpha1 CrdbCluster spec to v1beta1 via conversion webhook.
 - Keeps the legacy operator's PDB until handoff, then replaces it with the operator's PDB. See
   [Services, PDBs and join during migration](#services-pdbs-and-join-during-migration).
@@ -219,8 +219,8 @@ Init -> CertMigration -> PodMigration -> Finalization -> (user deletes STS) -> C
 
 | Phase | Duration (approx.) | What happens |
 |---|---|---|
-| Init | Seconds | Validates prerequisites (including `skip-reconcile`), creates v1beta1 CrdbCluster via conversion webhook, records original replica count |
-| CertMigration | Seconds to minutes | Detects cert type, regenerates certs with join service SANs, creates CA ConfigMap, renames ConfigMap key (`logging.yaml` → `logs.yaml`), labels existing pods |
+| Init | Seconds | Validates prerequisites (including the legacy webhooks), records a summary event, creates v1beta1 CrdbCluster via conversion webhook, records original replica count |
+| CertMigration | Seconds to minutes | Checks `skip-reconcile`, detects cert type, regenerates certs with join service SANs, creates CA ConfigMap, copies the log ConfigMap key (`logging.yaml` → `logs.yaml`), labels existing pods |
 | PodMigration | ~5-15 min per node | Scales down one source ordinal, creates its replacement, then waits for readiness and database health (highest index first) |
 | Finalization | Seconds | Sets cluster spec (regions, TLS, resources). The source PDB stays until handoff |
 | Complete | Seconds (after user deletes STS) | Sets `Mode=MutableOnly`, releases CrdbCluster spec ownership for adoption, records completion and updates migration label to `complete` |
@@ -438,7 +438,7 @@ continue to work normally.
 | Existing v1alpha1 clusters (not being migrated) | Continue to be reconciled by the legacy operator. The CockroachDB Operator ignores them (`Mode=Disabled`). |
 | New v1alpha1 clusters created with both operators present | Reconciled by the legacy operator. The CockroachDB Operator's v1beta1 webhooks do not intercept v1alpha1 requests. |
 | New v1beta1 clusters created with both operators present | The legacy operator skips them if they have the label `crdb.io/skip-reconcile=true`. A CockroachDB Operator with `migration.enabled=true` adds it. With `migration.enabled=false`, [set it yourself](#creating-new-v1beta1-clusters-during-migration). |
-| Updating existing v1alpha1 clusters | Most changes work, and only the legacy operator's webhooks validate the request. Operator v1.3.0 can drop changes to `nodes`, `resources`, `terminationGracePeriodSecs`, labels, annotations and scheduling settings such as `affinity` or `tolerations`. Make those before you install the CockroachDB Operator. |
+| Updating existing v1alpha1 clusters | Works normally with operator v1.4.0 or later. Earlier versions can leave changes such as `resources` or `nodes` without effect. Only the legacy operator's webhooks validate the request. |
 
 #### What does not work
 
@@ -505,11 +505,11 @@ kubectl get validatingwebhookconfigurations,mutatingwebhookconfigurations \
 With both sides using `matchPolicy: Exact`, a v1alpha1 request triggers only the legacy
 operator's webhooks, and a v1beta1 request triggers only the CockroachDB Operator's webhooks.
 
-This patch is mandatory for the entire period in which the legacy operator and the
-migration-enabled CockroachDB Operator coexist. Because patching the live webhook
-configurations does not survive a legacy operator redeployment, verify and reapply it after
-any redeployment. Keep the patch in place until the legacy operator is uninstalled. Uninstalling
-the legacy operator removes its webhook configurations, so there is nothing to revert afterward.
+Keep this setting for as long as both operators are installed. Migration checks it at the start, in
+Finalization and before handoff. If a webhook doesn't use `Exact`, migration waits, names the webhook
+in `status.migration.message`, and continues once you fix it. Webhooks whose selectors exclude your
+cluster don't count. A redeployment of the legacy operator can revert a live patch, so check it again
+afterwards. Uninstalling the legacy operator removes its webhooks, so there is nothing to revert.
 
 #### Cluster behavior during coexistence
 
@@ -585,7 +585,7 @@ The migration status is recorded on the v1beta1 CrdbCluster (created via convers
 
 ```bash
 kubectl get crdbcluster $CRDBCLUSTER -n $NAMESPACE \
-  -o jsonpath='{.status.migration.phase} {.status.migration.message}' -w
+  -o jsonpath='{.status.migration.phase} {.status.migration.message} {.status.migration.lastError}{"\n"}' -w
 ```
 
 ### Watch events
@@ -607,8 +607,8 @@ kubectl get crdbnode -n $NAMESPACE \
 
 | Phase | What to watch |
 |-------|---------------|
-| Init | `kubectl describe crdbcluster $CRDBCLUSTER` for MigrationStarted event |
-| CertMigration | For self-signer: `kubectl get secret $CRDBCLUSTER-node-secret -n $NAMESPACE`. For cert-manager: check the secret name from the Certificate CR (`kubectl get certificate $CRDBCLUSTER-node -n $NAMESPACE -o jsonpath='{.spec.secretName}'`). For custom `NodeTLSSecret`: your existing secret is used directly. TLS clusters only |
+| Init | The `MigrationSummary` event says which certificates migration uses, where the locality comes from and which keys the log ConfigMap has. It appears once Init passes. Until then, `message` and `lastError` in `status.migration` say what migration waits for |
+| CertMigration | For self-signer: `kubectl get secret $CRDBCLUSTER-node-secret -n $NAMESPACE`. For cert-manager: check that the node and client Certificates are `Ready`. For custom `NodeTLSSecret`: your existing secret is used directly. TLS clusters only |
 | PodMigration | `kubectl get crdbnode -n $NAMESPACE -w` for one node per pod |
 | Finalization | `kubectl get crdbcluster $CRDBCLUSTER -o jsonpath='{.status.migration.message}'` for "Finalization complete" |
 | Complete | After StatefulSet deletion. `spec.mode` becomes `MutableOnly` and the `crdb.io/migrate` label becomes `complete` |
@@ -616,13 +616,31 @@ kubectl get crdbnode -n $NAMESPACE \
 ### Auto-pause behavior
 
 If a health wait exceeds 10 minutes without progress, migration pauses with phase
-`Stopped`, label `stopped` and a `MigrationPaused` event. During PodMigration, checks
-run every 10 seconds and verify:
+`Stopped`, label `stopped` and a `MigrationPaused` event.
+
+Before the first source pod is removed, every source pod has to be ready, all nodes live, and no
+ranges under-replicated. The operator reads this from the HTTP port of the source pods through a
+port-forward. If you trimmed its ClusterRole, keep `create` on `pods/portforward`. An `--http-addr`
+other than loopback or all interfaces can't be read, so migration waits and then pauses.
+
+During PodMigration, checks run every 10 seconds and verify:
 
 1. CrdbNode has `PodReady=True` condition
 2. Pod is in `Running` phase with `Ready=True` condition
 3. SQL health check passes (zero under-replicated ranges and correct live node count)
 4. Pod is registered in the headless service endpoints
+5. The node has every locality tier of the source pod it replaced. Extra tiers are fine
+
+Migration pauses right away when only you can correct the problem, for example when a node would
+lose or change a locality tier.
+
+A slow certificate counts as a health wait too. Once a source pod is gone, migration waits 10
+minutes for cert-manager and then pauses. If your issuer is slow or needs a manual approval, set
+`start` again once the Certificate is `Ready`. `kubectl describe certificate` shows the reason for
+the delay.
+
+Migration doesn't pause for `matchPolicy`, or for other corrections it waits for in Init and at
+handoff. It continues by itself after you fix them.
 
 After repairing a forward migration, resume with `crdb.io/migrate=start`. A paused
 rollback resumes only with `crdb.io/migrate=rollback`. Check the status message first.
@@ -655,6 +673,9 @@ After Finalization completes, the controller stops processing and waits for the 
 delete the StatefulSet. The StatefulSet is intentionally left intact. Once deleted, the
 controller sets `spec.mode=MutableOnly` and records `Phase=Complete`.
 
+If the source has no `--locality`, the nodes get their locality from `localityMappings` after this
+step. Check [Step 10](#step-10-configure-localitymappings) first if the defaults don't fit.
+
 ```bash
 # Verify finalization work is settled and the source has zero replicas.
 # Mode is still Disabled. Do not delete merely because phase says Finalization.
@@ -667,7 +688,7 @@ kubectl get sts $CRDBCLUSTER -n $NAMESPACE -o jsonpath='{.spec.replicas}'
 # Check the finalization message as well
 kubectl get crdbcluster $CRDBCLUSTER -n $NAMESPACE \
   -o jsonpath='{.status.migration.message}'
-# Expected: Finalization complete. Delete the StatefulSet to mark migration complete.
+# Expected: starts with "Finalization complete"
 
 # Delete the StatefulSet to trigger Phase=Complete
 kubectl delete sts $CRDBCLUSTER -n $NAMESPACE
@@ -745,15 +766,15 @@ kubectl exec $CRDBCLUSTER-0 -n $NAMESPACE -c cockroachdb -- \
 ### Verify preserved configurations
 
 ```bash
-# ConfigMap key format (should be logs.yaml, not logging.yaml)
+# Log ConfigMap (nodes read logs.yaml, the legacy operator reads logging.yaml)
 kubectl get configmap <log-config-name> -n $NAMESPACE -o yaml | grep -E "logging.yaml|logs.yaml"
 
 # TLS certificates (secret names depend on cert type)
 # Self-signer: {name}-node-secret, {name}-client-secret (regenerated by migration)
 kubectl get secret $CRDBCLUSTER-node-secret -n $NAMESPACE
 kubectl get secret $CRDBCLUSTER-client-secret -n $NAMESPACE
-# cert-manager: secrets are managed by cert-manager (names from Certificate CR)
-kubectl get certificate $CRDBCLUSTER-node -n $NAMESPACE -o jsonpath='{.spec.secretName}'
+# cert-manager: the Secrets keep their names
+kubectl get certificates.cert-manager.io -n $NAMESPACE
 # Custom NodeTLSSecret/ClientTLSSecret: your original secrets are used directly
 # CA ConfigMap (created for all TLS cert types)
 kubectl get configmap $CRDBCLUSTER-ca-crt -n $NAMESPACE
@@ -772,7 +793,7 @@ Key fields converted during migration:
 | `spec.additionalArgs` | `spec.template.spec.startFlags.upsert` |
 | `spec.nodeTLSSecret` | CrdbNode mounts this secret directly (cert regeneration skipped) |
 | `spec.clientTLSSecret` | CrdbNode mounts this secret directly (cert regeneration skipped) |
-| `spec.logConfigMap` | `spec.template.spec.loggingConfigMapName` (key renamed `logging.yaml` → `logs.yaml`) |
+| `spec.logConfigMap` | `spec.template.spec.loggingConfigMapName` (key copied to `logs.yaml`) |
 | `spec.terminationGracePeriodSecs` | Used directly in pod spec |
 | `spec.resources` | `spec.template.spec.podTemplate.spec.containers[0].resources` |
 
@@ -780,7 +801,8 @@ Key fields converted during migration:
 
 Migration preserves an explicit `--locality` in `startFlags.upsert`, including a command
 expression. It remains authoritative and the init container skips locality computation.
-Changing to `localityMappings` is optional and belongs after handoff, not in recovery.
+If you have that flag, changing to `localityMappings` is optional and belongs after handoff, not in
+recovery.
 Before removing the flag, verify that mappings produce the expected tiers and values on
 every Kubernetes node, including AWS zone names versus IDs and any custom tier prefixes.
 Mappings also add a `dns` tier. Remove the flag from the chart or GitOps configuration too,
@@ -789,6 +811,10 @@ at handoff and can have one health-gated rolling update.
 
 If your cluster uses custom K8s node labels for locality, update `localityMappings` to
 match. Each entry maps a K8s node label key to a CockroachDB locality tier name.
+
+If the source has no `--locality`, set custom mappings after Finalization completes and before you
+delete the StatefulSet. Migration keeps them, and the nodes get the right locality in their first
+restart.
 
 ```bash
 kubectl patch crdbcluster $CRDBCLUSTER -n $NAMESPACE --type merge -p '
@@ -806,24 +832,22 @@ spec:
 The defaults map the standard `topology.kubernetes.io/region` and `topology.kubernetes.io/zone`
 labels to `region` and `zone`.
 
-When `cloudProvider` is set, the operator adds it to every mapped value, also to mappings you set
-yourself. `us-east-1` becomes `aws-us-east-1`. Zone configurations, survival goals and primary
-regions that use the plain name then stop matching. To keep the values of your node labels, turn
-the prefix off:
+When `cloudProvider` is set, the operator can add it to every mapped value, also to mappings you set
+yourself. `us-east-1` then becomes `aws-us-east-1`, and zone configurations, survival goals and
+primary regions that use the plain name stop matching. `noCloudPrefixedLocalities: true` turns the
+prefix off:
+
+- The source has no `--locality`: migration sets it at handoff, so the nodes get the values of your
+  node labels.
+- The source has `--locality`: set it yourself before you remove the flag. The prefix doesn't affect
+  an explicit `--locality`.
 
 ```bash
 kubectl patch crdbclusters.v1beta1.crdb.cockroachlabs.com $CRDBCLUSTER -n $NAMESPACE --type merge \
   -p '{"spec":{"template":{"spec":{"noCloudPrefixedLocalities":true}}}}'
 ```
 
-When to do that:
-
-- The source has no `--locality`: after Finalization completes and before you delete the
-  StatefulSet in Step 8, so the nodes start with the right values at handoff.
-- The source has `--locality`: before you remove the flag. The prefix doesn't affect an explicit
-  `--locality`.
-
-Changing this setting or the mappings restarts the nodes one at a time. Set
+Changing this setting or the mappings restarts the nodes one at a time. Keep
 `cockroachdb.crdbCluster.noCloudPrefixedLocalities` in your chart values as well. `export-values`
 includes it. Afterwards, compare the `locality` column of `cockroach node status` with your zone
 configurations.
@@ -917,7 +941,8 @@ values or pass them via `cockroachdb.crdbCluster.startFlags`.
 | `metadata.name` | `CrdbCluster.metadata.name` | `k8s.fullnameOverride` |
 | `spec.image.name` | `spec.template.spec.image` | `cockroachdb.crdbCluster.image.name` |
 | `spec.dataStore` | `spec.template.spec.dataStore` | `cockroachdb.crdbCluster.dataStore` |
-| `spec.logConfigMap` | `spec.template.spec.loggingConfigMapName` (key renamed `logging.yaml` → `logs.yaml`) | `cockroachdb.crdbCluster.loggingConfigMapName` |
+| `spec.logConfigMap` | `spec.template.spec.loggingConfigMapName` (key copied to `logs.yaml`) | `cockroachdb.crdbCluster.loggingConfigMapName` |
+| No `--locality` in `additionalArgs` | Default `localityMappings` after handoff, with `noCloudPrefixedLocalities: true` if a region has a cloud provider | `cockroachdb.crdbCluster.localityMappings` and `.noCloudPrefixedLocalities` |
 | `spec.resources` | `spec.template.spec.podTemplate.spec.containers[0].resources` | `cockroachdb.crdbCluster.podTemplate.spec` |
 | `spec.cache` | `spec.template.spec.startFlags.upsert` (`--cache=<value>`) | `cockroachdb.crdbCluster.startFlags` |
 | `spec.maxSQLMemory` | `spec.template.spec.startFlags.upsert` (`--max-sql-memory=<value>`) | `cockroachdb.crdbCluster.startFlags` |
@@ -1108,14 +1133,13 @@ Check this before `start`, because migration decides within seconds. It uses the
 applies:
 
 1. `nodeTLSSecret` or `clientTLSSecret` is set on the CrdbCluster: your Secrets, as they are.
-2. A cert-manager Certificate named `<name>-node` exists: that Certificate, with the join names
-   added. The client Certificate has to be named `<name>-root-client` or `<name>-root`.
+2. cert-manager issues the node Secret: that Certificate, with the join names added.
 3. Otherwise: new self-signed certificates from the existing CA. If its signing key (`ca.key`) is
    missing or belongs to another CA, migration reports an error and waits.
 
-The third case also applies when cert-manager issues your certificates under other names. If
-migration signs new ones, renewals from cert-manager no longer reach the nodes. To see whether cert-manager issues a Secret, look
-up the Secret the pods mount. This prints the name of the Certificate, or nothing:
+To see whether cert-manager issues a Secret, look up the Secret the pods mount. This prints the
+name of the Certificate, or nothing. If it prints nothing but a Certificate named `<name>-node`
+exists, migration uses that one:
 
 ```bash
 kubectl get pod $CRDBCLUSTER-0 -n $NAMESPACE \
@@ -1124,14 +1148,14 @@ kubectl get secret <node-secret> -n $NAMESPACE \
   -o jsonpath='{.metadata.annotations.cert-manager\.io/certificate-name}'
 ```
 
-If the Certificate has another name, or you manage the certificates yourself, let migration use
-them as they are. Add the names `<name>-join`, `<name>-join.<namespace>` and
-`<name>-join.<namespace>.svc.<domain>` to your node certificate, then set `nodeTLSSecret` and
-`clientTLSSecret` to your Secrets, both before `start`. With cert-manager, add the names to
-`dnsNames` in the Certificate. You don't have to rename it.
+If you manage the certificates yourself, let migration use them as they are. Add the names
+`<name>-join`, `<name>-join.<namespace>` and `<name>-join.<namespace>.svc.<domain>` to your node
+certificate, then set `nodeTLSSecret` and `clientTLSSecret` to your Secrets, both before `start`.
+With cert-manager, add the names to `dnsNames` in the Certificate.
 
-After `start`, the operator log shows the choice in a line that starts with
-`Migration certificate mode=`.
+After `start`, the `MigrationSummary` event shows the choice.
+
+Don't delete `<name>-node-secret` during a migration. It isn't issued again.
 
 ### Secrets nodes use after migration
 
@@ -1375,6 +1399,11 @@ kubectl delete mutatingwebhookconfiguration \
   cockroach-operator-mutating-webhook-configuration --ignore-not-found
 ```
 
+If you use a log ConfigMap, first add the `logs.yaml` key to its source manifest, with the content
+the nodes use now. Then you can remove `logging.yaml` from the manifest and the ConfigMap. Keep that
+order, because the operator can restore a missing `logs.yaml` only while `logging.yaml` exists. The
+nodes read only `logs.yaml`, so make log changes there from handoff on.
+
 Do not delete `crdbclusters.crdb.cockroachlabs.com`,
 `crdbnodes.crdb.cockroachlabs.com`, or `crdbtenants.crdb.cockroachlabs.com`.
 Those CRDs are shared by the migrated CockroachDB Operator resources. Step 13 removes
@@ -1555,6 +1584,9 @@ flags, missing variables, pipelines or conditionals block before scale-down. A d
 expression runs again inside each replacement, so verify its dependencies and resulting
 arguments during rehearsal. Ports, TLS paths, logging and WAL settings move to operator
 fields or are regenerated rather than being copied as competing flags.
+`--log-dir`, `--log-file-verbosity` and similar log flags are kept. The operator sets `--log`,
+`--log-config-file`, `--log-config-vars` and `--logtostderr` itself, so keep that configuration in
+the log ConfigMap.
 
 Before chart adoption, review `cockroachdb.crdbCluster.startFlags.upsert` in the exported
 values. It preserves explicit source flags, including custom `--join` overrides. The
@@ -1583,9 +1615,9 @@ The `crdb.io/migrate` label records intent and progress:
 
 Read `status.migration.phase`, `settledPhase`, `message`, `lastError` and the source label
 before changing intent. A prerequisite or source read failure retries on its own. A health
-wait that exceeds its deadline pauses with `Stopped`, label `stopped` and a
-`MigrationPaused` event. A requested stop also sets `Stopped`, but does not emit that
-event. Repair the reported cause before resuming.
+wait that exceeds its deadline, or a problem that only you can correct, pauses with `Stopped`,
+label `stopped` and a `MigrationPaused` event. A requested stop also sets `Stopped`, but does not
+emit that event. Repair the reported cause before resuming.
 
 | State | What to do |
 |---|---|
@@ -1600,6 +1632,15 @@ event. Repair the reported cause before resuming.
 | `DegradedHandoff` | The source is gone and handoff completed with unhealthy replacements. Check database health and contact Cockroach Labs. Automated rollback is unavailable. |
 | `UnsupportedStartFlags` or `UnreadableStartCommand` | Resolve the reported source command issue before any pod is removed. Do not repeatedly relabel an active wait. |
 | `DynamicStartFlag` | A flag runs a command in every replacement. Verify its dependencies and resolved value during rehearsal. This warning alone does not stop migration. |
+| `WebhookMatchPolicy` event | A legacy operator webhook doesn't use `matchPolicy: Exact`. See [webhook isolation](#how-webhook-isolation-works). Migration waits, and continues by itself once you fix it. |
+| `WebhookCheckSkipped` event | The operator isn't allowed to list webhook configurations, so it didn't check them. Upgrade the whole chart or manifest, not only the image, or check `matchPolicy` yourself. |
+| `CertManagerIgnored` event | cert-manager manages the client Secret but not the node Secret. Migration signs both itself, and cert-manager renewals no longer reach the nodes. |
+| Waiting for a cert-manager Certificate | Run `kubectl describe certificate`. If the Certificate was deleted, restore it. If cert-manager no longer manages the Secret, remove its `cert-manager.io/certificate-name` annotation. |
+| `LocalityUnknown` event | The locality of a source pod couldn't be read, so it wasn't checked. Migration continues. Use `stop` if you want to compare it first, and compare it at the latest before you delete the StatefulSet. |
+| Paused because a locality tier is missing or changed | Correct the setting named in the message, then use `start`. |
+| `HandoffBlocked` event | The nodes would change their locality or start flags at handoff. The message says what to correct. Migration waits, and continues by itself once you fix it. |
+| `CompletionLabelRejected` event | The migration is done, but the `complete` label was refused. `status.migration.lastError` has the reason. Check `matchPolicy` on the legacy webhooks. The operator tries the label again. |
+| `TemplateFlagsDiffer` event, or start flags named in the message | The start flags stored in the CrdbCluster don't match what the source runs with. Correct the side that is wrong, the CrdbCluster or the StatefulSet. Migration never changes them. It waits in Init and after you delete the StatefulSet. In Finalization it pauses, so use `start` after the fix. |
 | Complete handoff | Automated rollback is unavailable. Contact Cockroach Labs for recovery guidance. |
 
 ### Pause and resume
@@ -1609,7 +1650,13 @@ kubectl label crdbclusters.v1beta1.crdb.cockroachlabs.com $CRDBCLUSTER crdb.io/m
 ```
 
 Wait for both phase `Stopped` and source label `stopped`. Existing replacements keep
-serving. An in-flight replacement gap is repaired before the pause is recorded.
+serving. An in-flight replacement gap is repaired before the pause is recorded. That can restart
+source pods or raise the StatefulSet's replica count by one, so don't let a GitOps tool set the
+count back. While `status.migration.message` starts with "Pausing", the operator is still restoring a
+source pod. It retries by itself, and `lastError` has the cause.
+
+You can stop in every phase before handoff, including `Init`. Correct what `status.migration`
+reports before you use `start` again.
 
 ```bash
 # Resume a repaired forward migration.
@@ -1637,7 +1684,7 @@ check. If a drain keeps failing, rollback pauses after its health deadline. Repa
 cause and resume with `rollback`.
 
 Cleanup removes the join Service and certificate/RBAC resources marked as created by
-migration. It restores original Service ports and logging configuration. Source Secrets,
+migration. It restores original Service ports. The log ConfigMap keeps both keys. Source Secrets,
 including custom `NodeTLSSecret` and `ClientTLSSecret` ones, stay in place. Source RBAC
 and the PDB are preserved. Verify their original permissions, budget and selector after rollback.
 
@@ -1661,11 +1708,11 @@ This message can appear transiently during or after finalization when the legacy
 one last update. It does not indicate a migration failure. Verify that migration reaches
 `Complete` and that `crdb.io/skip-reconcile=true` remains set while the legacy operator is running.
 
-If it keeps repeating after you deleted the StatefulSet and `crdb.io/migrate` stays `in-progress`,
-the last step of the migration is failing. The usual cause is a legacy operator webhook that is back
-on `matchPolicy: Equivalent`, often because a GitOps tool or OLM restored it. Set it to `Exact`
-where the webhook is installed from. Migration then finishes by itself. Don't remove
-`skip-reconcile` or edit the `crdb.io/migrate` label.
+If `crdb.io/migrate` stays `in-progress` after you deleted the StatefulSet, read `message` and
+`lastError` in `status.migration`. They say what holds the handoff. Often a GitOps tool or OLM set a
+legacy operator webhook back to `matchPolicy: Equivalent`. Set it to `Exact` where the webhook is
+installed from. Migration then finishes by itself. Don't remove `skip-reconcile` or edit the
+`crdb.io/migrate` label.
 
 ### Migration waits for "missing required label: crdb.io/skip-reconcile=true"
 
@@ -1683,7 +1730,7 @@ If a node fails health checks for more than 10 minutes, migration auto-pauses to
 ```bash
 # Check why migration stopped
 kubectl get crdbcluster $CRDBCLUSTER -n $NAMESPACE \
-  -o jsonpath='{.status.migration.lastError}'
+  -o jsonpath='{.status.migration.message}{"\n"}{.status.migration.lastError}{"\n"}'
 
 # Check pod status
 kubectl describe pod $CRDBCLUSTER-<index> -n $NAMESPACE
@@ -1754,10 +1801,10 @@ kubectl get clusterrolebinding ${NAMESPACE}-${CRDBCLUSTER}
 ### ConfigMap Key Format
 
 The legacy operator uses `logging.yaml` as the key in log-config ConfigMaps. The CockroachDB
-Operator uses `logs.yaml`. The migration controller renames this key automatically. On
-rollback, the key is renamed back. If a tool such as Argo CD or Helm owns the ConfigMap, declare
-both keys there with the same content. Otherwise its next sync removes `logs.yaml`, and nodes fail
-on their next restart with `open /cockroach/config/logs.yaml: no such file or directory`. Verify:
+Operator uses `logs.yaml`. Migration copies the key and keeps the original, also after a rollback.
+During CertMigration it also replaces a `logs.yaml` that has other content. After that, the operator
+adds `logs.yaml` only when it is missing, for example because a GitOps tool removed it. Nodes don't
+pick up later changes to `logging.yaml`. Verify:
 
 ```bash
 kubectl get configmap <log-config-name> -n $NAMESPACE -o yaml | grep -E "logging.yaml|logs.yaml"
