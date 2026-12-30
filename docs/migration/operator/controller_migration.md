@@ -49,9 +49,10 @@ Skip this section if you don't run on OpenShift.
   Operator works only with `v1beta1` clusters and doesn't start while `v1alpha1` clusters exist.
   You can [move to it](#move-the-operator-to-operatorhub-on-openshift) after the migration.
 - Use OpenShift 4.17 or later, and operator v1.4.0 or later for the behavior this guide describes.
-- Don't upgrade OpenShift during the migration. Legacy operator 2.18.7 is in OperatorHub up to
-  OpenShift 4.22, so migrate before you upgrade to 5.0, or first update to a legacy version that is
-  listed for 5.0.
+- Don't upgrade OpenShift during the migration. OperatorHub lists legacy operator 2.18.7 up to
+  OpenShift 4.22 and 2.18.8 up to 5.0. Before you upgrade to 5.0, finish the migration or update the
+  legacy operator to 2.18.8. Finish the migration before you upgrade to 5.1, because no legacy version
+  is listed there.
 - Turn on `openshiftSCCCompatibility` when you install the operator in
   [Step 5](#step-5-install-cockroachdb-operator-with-migration-enabled). The replacement pods then
   run under the `restricted-v2` SCC with user and group IDs that OpenShift assigns, instead of the
@@ -153,7 +154,7 @@ scoping during installation. Check `WATCH_NAMESPACE` (`watchNamespaces` in chart
 webhooks and RBAC for each deployment, especially when several legacy operators run.
 Contact Cockroach Labs if their scopes or coexistence behavior are unclear.
 
-Use legacy operator **2.18.7** as the recommended source version. Coexistence requires
+Use legacy operator **2.18.8** as the recommended source version. Coexistence requires
 at least **2.18.6**. Upgrade and let the cluster settle before starting migration.
 Set `crdb.io/skip-reconcile=true` yourself before `crdb.io/migrate=start`. The
 CockroachDB Operator does not add this opt-in to the legacy source. Until it is set,
@@ -461,7 +462,7 @@ operator from OperatorHub. Download the manifest,
 add `matchPolicy: Exact` to both webhook entries, then apply:
 
 ```bash
-curl -sL https://raw.githubusercontent.com/cockroachdb/cockroach-operator-legacy/v2.18.7/install/operator.yaml \
+curl -sL https://raw.githubusercontent.com/cockroachdb/cockroach-operator-legacy/v2.18.8/install/operator.yaml \
   | awk '/^  rules:/ {print "  matchPolicy: Exact"} {print}' \
   | kubectl apply -f -
 ```
@@ -1380,7 +1381,7 @@ kubectl delete subscriptions.operators.coreos.com $LEGACY_SUBSCRIPTION -n $LEGAC
 kubectl delete clusterserviceversions.operators.coreos.com $LEGACY_CSV -n $LEGACY_OPERATOR_NAMESPACE
 ```
 
-If the legacy operator was installed from its v2.18.7 manifest, delete the resources it created:
+If the legacy operator was installed from its v2.18.8 manifest, delete the resources it created:
 
 ```bash
 kubectl delete deployment cockroach-operator-manager \

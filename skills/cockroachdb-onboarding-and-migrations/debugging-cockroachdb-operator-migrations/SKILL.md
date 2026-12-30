@@ -159,7 +159,7 @@ kubectl -n "$OPERATOR_NAMESPACE" logs -l app=cockroach-operator --all-containers
 
 A wait can fill in only `message` and leave `lastError` empty, so always read both. `MigrationSummary` appears once `Init` passes and says which certificates migration uses, where the locality comes from and which keys the log ConfigMap has. Operator versions before 1.4.0 don't emit it.
 
-For a legacy source, also inspect labels through `crdbclusters.v1alpha1.crdb.cockroachlabs.com`. `skip-reconcile=true` must be explicitly set before `migrate=start`. The controller waits and never opts the user in. Keep `--enable-migration` enabled while legacy operator clusters exist. Recommend legacy operator 2.18.7. 2.18.6 is the coexistence minimum.
+For a legacy source, also inspect labels through `crdbclusters.v1alpha1.crdb.cockroachlabs.com`. `skip-reconcile=true` must be explicitly set before `migrate=start`. The controller waits and never opts the user in. Keep `--enable-migration` enabled while legacy operator clusters exist. Recommend legacy operator 2.18.8. 2.18.6 is the coexistence minimum.
 
 Compare StatefulSet replicas with the pinned `status.migration.totalPods` and the number of replaced members. Do not scale it to the original count during an active forward migration. If contention is reported, use the exact unreplaced count in the message, after stopping the other writer.
 

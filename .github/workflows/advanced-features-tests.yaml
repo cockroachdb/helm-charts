@@ -581,7 +581,8 @@ jobs:
             source: legacy-operator
           - openshift_version: "4.22.27"
             source: legacy-chart
-          # Add legacy-operator here once OperatorHub has it for OpenShift 5.0.
+          - openshift_version: "5.0.6"
+            source: legacy-operator
           - openshift_version: "5.0.6"
             source: legacy-chart
     timeout-minutes: 120

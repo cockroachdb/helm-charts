@@ -158,9 +158,10 @@ If your operator version isn't in the list, first update the operator to a versi
 version isn't always tested on that OpenShift version, so rehearse the upgrade on a test cluster.
 
 If you still run the legacy operator, check the `cockroachdb-certified` package in the same way.
-Version 2.18.7 is listed up to OpenShift 4.22. Before you upgrade to 5.0, update to a legacy version
-that is listed there or [migrate](../../../docs/migration/operator/controller_migration.md#openshift)
-to the CockroachDB Operator.
+Version 2.18.7 is listed up to OpenShift 4.22, and 2.18.8 up to 5.0. Update to 2.18.8 before you
+upgrade to 5.0. Before you upgrade to 5.1,
+[migrate](../../../docs/migration/operator/controller_migration.md#openshift) to the CockroachDB
+Operator.
 
 After the OpenShift upgrade, check the Subscription, the operator pods and your CockroachDB clusters.
 

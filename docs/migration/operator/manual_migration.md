@@ -10,7 +10,7 @@ at a time with a `CrdbNode`. Cluster capacity is temporarily reduced by one node
 replacement.
 
 Before starting, confirm that all CockroachDB pods are Running and Ready and that no upgrade,
-scale operation, or rolling restart is in progress. Use Legacy Operator v2.18.7 as the
+scale operation, or rolling restart is in progress. Use Legacy Operator v2.18.8 as the
 recommended source version. Coexistence requires at least v2.18.6.
 Keep the Legacy Operator running until every cluster it manages has been migrated.
 For an OLM-managed source or a new operator installed through GitOps, review the
@@ -384,7 +384,7 @@ every cluster managed by the Legacy Operator has been migrated and is healthy.
 2. Uninstall the Legacy Operator using the same method used to install it. Remove its Deployment,
    webhook Service, ServiceAccount, ClusterRole, ClusterRoleBinding, and validating and mutating
    webhook configurations. Do not delete the shared CrdbCluster or CrdbNode CRDs. The exact
-   v2.18.7 resource names are listed in
+   v2.18.8 resource names are listed in
    [Uninstall the Legacy Operator and clean up coexistence](controller_migration.md#step-12-uninstall-the-legacy-operator-and-clean-up-coexistence).
 
 3. After the Legacy Operator and its webhooks are gone, remove coexistence metadata from each
