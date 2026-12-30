@@ -172,7 +172,7 @@ func (r *Region) InstallCharts(t *testing.T, cluster string, index int) {
 	// Setup kubectl options for this cluster.
 	kubectlOptions = k8s.NewKubectlOptions(cluster, kubeConfig, r.Namespace[cluster])
 	if !r.IsOperatorInstalled {
-		InstallCockroachDBOperator(t, kubectlOptions, r.RegionCodes[index])
+		r.runtime().InstallOperator(t, kubectlOptions, r.RegionCodes[index])
 	}
 
 	if r.IsCertManager {
@@ -245,6 +245,7 @@ func (r *Region) ValidateCRDB(t *testing.T, cluster string) {
 		testutil.RequireCertificatesToBeValid(t, crdbCluster)
 	}
 	testutil.RequireCRDBClusterToBeReadyEventuallyTimeout(t, kubectlOptions, crdbCluster, 900*time.Second)
+	r.runtime().RequirePodSecurity(t, kubectlOptions)
 
 	pods := testutil.ListPodsWithRetry(t, kubectlOptions, metav1.ListOptions{
 		LabelSelector: LabelSelector,
@@ -551,8 +552,8 @@ func (r *Region) CleanupResources(t *testing.T) {
 		if err := HelmDeleteWithRetryE(t, helmOptions, ReleaseName, true); err != nil {
 			t.Logf("Warning: helm delete %s failed (may not exist): %v", ReleaseName, err)
 		}
-		if err := HelmDeleteWithRetryE(t, helmOptions, operatorReleaseName, true); err != nil {
-			t.Logf("Warning: helm delete %s failed (may not exist): %v", operatorReleaseName, err)
+		if err := r.runtime().UninstallOperator(t, helmOptions); err != nil {
+			t.Logf("Warning: uninstalling the operator failed (may not exist): %v", err)
 		}
 		r.cleanupNamespace(t, clusterOptions, namespace)
 
@@ -771,13 +772,19 @@ func VerifyInitCommandInOperatorLogs(
 	require.Contains(t, logs, expected, "operator logs did not contain expected init command")
 }
 
+// InstallCockroachDBOperator installs the operator chart scoped to its own
+// namespace. extraValues are added to the chart values.
 func InstallCockroachDBOperator(
-	t *testing.T, kubectlOptions *k8s.KubectlOptions, cloudRegion string,
+	t *testing.T, kubectlOptions *k8s.KubectlOptions, cloudRegion string, extraValues map[string]string,
 ) {
-	installCockroachDBOperator(t, kubectlOptions, map[string]string{
+	overrides := map[string]string{
 		"cloudRegion":     cloudRegion,
 		"watchNamespaces": kubectlOptions.Namespace,
-	})
+	}
+	for key, value := range extraValues {
+		overrides[key] = value
+	}
+	installCockroachDBOperator(t, kubectlOptions, overrides)
 }
 
 func InstallCockroachDBOperatorScoped(
@@ -832,7 +839,7 @@ func InstallCockroachDBOperatorChart(
 ) {
 	operatorOpts := operatorHelmOptions(kubectlOptions, version, setValues)
 	HelmInstallWithRetry(t, operatorOpts, chart, operatorReleaseName)
-	waitForCockroachDBOperator(t, operatorOpts, kubectlOptions)
+	WaitForCockroachDBOperator(t, kubectlOptions)
 }
 
 func UpgradeCockroachDBOperatorChart(
@@ -847,7 +854,7 @@ func UpgradeCockroachDBOperatorChart(
 		},
 	}
 	HelmUpgradeWithRetry(t, operatorOpts, chart, operatorReleaseName)
-	waitForCockroachDBOperator(t, operatorOpts, kubectlOptions)
+	WaitForCockroachDBOperator(t, kubectlOptions)
 }
 
 func operatorHelmOptions(
@@ -861,9 +868,9 @@ func operatorHelmOptions(
 	}
 }
 
-func waitForCockroachDBOperator(
-	t *testing.T, operatorOpts *helm.Options, kubectlOptions *k8s.KubectlOptions,
-) {
+// WaitForCockroachDBOperator waits until an installed operator is ready to
+// reconcile clusters and serve its webhooks.
+func WaitForCockroachDBOperator(t *testing.T, kubectlOptions *k8s.KubectlOptions) {
 	// Wait for all operator CRDs required by migration flows to be installed.
 	for _, crd := range []string{
 		"crdbclusters.crdb.cockroachlabs.com",
@@ -871,7 +878,7 @@ func waitForCockroachDBOperator(
 		"crdbtenants.crdb.cockroachlabs.com",
 	} {
 		_, err := retry.DoWithRetryE(t, "wait-for-crd", 60, time.Second*5, func() (string, error) {
-			return k8s.RunKubectlAndGetOutputE(t, operatorOpts.KubectlOptions, "get", "crd", crd)
+			return k8s.RunKubectlAndGetOutputE(t, kubectlOptions, "get", "crd", crd)
 		})
 		require.NoError(t, err)
 	}
@@ -886,7 +893,7 @@ func waitForCockroachDBOperator(
 		LabelSelector: OperatorLabelSelector,
 	})
 	for i := range pods {
-		testutil.RequirePodToBeCreatedAndReady(t, operatorOpts.KubectlOptions, pods[i].Name, 300*time.Second)
+		testutil.RequirePodToBeCreatedAndReady(t, kubectlOptions, pods[i].Name, 300*time.Second)
 	}
 }
 
@@ -1221,7 +1228,7 @@ func (r *Region) InstallChartsWithAdvancedConfig(
 
 	// Install the operator when it is not skipped and not already marked as installed.
 	if !config.SkipOperatorInstall && !r.IsOperatorInstalled {
-		InstallCockroachDBOperator(t, kubectlOptions, r.RegionCodes[index])
+		r.runtime().InstallOperator(t, kubectlOptions, r.RegionCodes[index])
 		if r.OperatorNamespace == nil {
 			r.OperatorNamespace = make(map[string]string)
 		}
@@ -1230,7 +1237,8 @@ func (r *Region) InstallChartsWithAdvancedConfig(
 		// When the operator is already installed in another namespace (PCR standby scenario),
 		// extend its WATCH_NAMESPACE to include the current namespace so it reconciles the
 		// standby CRDBCluster.
-		if operatorNS, ok := r.OperatorNamespace[cluster]; ok && operatorNS != "" && operatorNS != r.Namespace[cluster] {
+		if operatorNS, ok := r.OperatorNamespace[cluster]; ok && operatorNS != "" && operatorNS != r.Namespace[cluster] &&
+			!r.runtime().WatchesAllNamespaces() {
 			r.ExtendOperatorWatchNamespace(t, cluster, operatorNS, r.Namespace[cluster])
 		}
 	}

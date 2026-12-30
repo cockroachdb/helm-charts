@@ -100,15 +100,21 @@ func TestChartCompatibilityUpgrade(t *testing.T) {
 		cockroachDBVersion,
 	)
 	r.ValidateCRDB(t, cluster)
-	brokenNodeCert := requireOldSelfSignerRotation(t, r, cluster, kubectlOptions)
 
 	helmChartPath, operatorChartPath := operator.HelmChartPaths()
 
 	t.Log("Upgrading operator chart from the local checkout")
 	operatorValues := compatibilityOperatorUpgradeValues(t, operatorChartPath)
+	podsBeforeUpgrade := cockroachDBPodRestarts(t, kubectlOptions)
+	require.Len(t, podsBeforeUpgrade, r.NodeCount)
 	operator.UpgradeCockroachDBOperatorChart(t, kubectlOptions, operatorChartPath, operatorValues)
 	requireUpgradedOperator(t, kubectlOptions, operatorValues)
+	requireNoCockroachDBRestarts(t, kubectlOptions, podsBeforeUpgrade)
 	requireOperatorMigrationFlag(t, kubectlOptions, false)
+
+	// Break the certificate only after the restart check. That check takes over a minute, enough
+	// for the pods to load the broken certificate, and the operator then cannot connect to apply SQL.
+	brokenNodeCert := requireOldSelfSignerRotation(t, r, cluster, kubectlOptions)
 
 	t.Log("Upgrading CockroachDB chart from the local checkout")
 	postInitSQLDatabase := "compat_post_init"
@@ -341,6 +347,70 @@ func requireUpgradedOperator(t *testing.T, kubectlOptions *k8s.KubectlOptions, v
 		}
 	}
 	require.Positive(t, checked, "no upgraded operator pods found")
+}
+
+// cockroachDBPodRestarts describes each CockroachDB pod by its UID and the restart
+// count of its containers, so a replaced, restarted or terminating pod shows up.
+func cockroachDBPodRestarts(t *testing.T, options *k8s.KubectlOptions) map[string]string {
+	t.Helper()
+	pods := make(map[string]string)
+	for _, pod := range testutil.ListPodsWithRetry(t, options, metav1.ListOptions{LabelSelector: operator.LabelSelector}) {
+		state := string(pod.UID)
+		if pod.DeletionTimestamp != nil {
+			state += " terminating"
+		}
+		for _, status := range pod.Status.ContainerStatuses {
+			state += fmt.Sprintf(" %s=%d", status.Name, status.RestartCount)
+		}
+		pods[pod.Name] = state
+	}
+	return pods
+}
+
+// requireNoCockroachDBRestarts checks that upgrading only the operator leaves the
+// CockroachDB pods alone. It first waits until the upgraded operator has reconciled
+// the cluster and its nodes, because before that no restart could have started.
+func requireNoCockroachDBRestarts(t *testing.T, options *k8s.KubectlOptions, before map[string]string) {
+	t.Helper()
+	clientset, err := k8s.GetKubernetesClientFromOptionsE(t, options)
+	require.NoError(t, err)
+	retry.DoWithRetry(t, "wait for the upgraded operator to reconcile", 60, 5*time.Second, func() (string, error) {
+		pods, err := k8s.ListPodsE(t, options, metav1.ListOptions{LabelSelector: operator.OperatorLabelSelector})
+		if err != nil {
+			return "", err
+		}
+		for _, pod := range pods {
+			if pod.DeletionTimestamp != nil {
+				continue
+			}
+			metrics, err := clientset.CoreV1().Pods(pod.Namespace).
+				ProxyGet("http", pod.Name, "8080", "metrics", nil).DoRaw(context.Background())
+			if err != nil {
+				return "", err
+			}
+			if reconciledWithoutError(string(metrics), "crdbcluster") && reconciledWithoutError(string(metrics), "crdbnode") {
+				return "", nil
+			}
+		}
+		return "", fmt.Errorf("the upgraded operator hasn't reconciled the cluster and its nodes yet")
+	})
+
+	// A rolling restart would replace the first pod right after that reconcile.
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(5 * time.Second) {
+		require.Equal(t, before, cockroachDBPodRestarts(t, options),
+			"upgrading only the operator must not restart CockroachDB")
+	}
+}
+
+// reconciledWithoutError reads the controller-runtime metrics of the operator.
+func reconciledWithoutError(metrics, controller string) bool {
+	prefix := fmt.Sprintf(`controller_runtime_reconcile_total{controller="%s",result="`, controller)
+	for _, line := range strings.Split(metrics, "\n") {
+		if strings.HasPrefix(line, prefix) && !strings.HasPrefix(line, prefix+"error") && !strings.HasSuffix(line, " 0") {
+			return true
+		}
+	}
+	return false
 }
 
 // Check what replacement pods actually pulled, in addition to the operator's

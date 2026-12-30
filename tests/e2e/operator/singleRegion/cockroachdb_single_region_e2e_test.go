@@ -76,6 +76,9 @@ func TestOperatorInSingleRegion(t *testing.T) {
 			testCases["TestEncryptionAtRestModifySecret"] = providerRegion.TestEncryptionAtRestModifySecret
 			testCases["TestWALFailoverWithEncryption"] = providerRegion.TestWALFailoverWithEncryption
 			testCases["TestPCR"] = providerRegion.TestPCR
+			if provider == infra.ProviderOpenShift {
+				testCases["TestCustomRunAsUser"] = providerRegion.TestCustomRunAsUser
+			}
 		} else {
 			testCases["TestHelmInstall"] = providerRegion.TestHelmInstall
 			testCases["TestHelmInstallVirtualCluster"] = providerRegion.TestHelmInstallVirtualCluster

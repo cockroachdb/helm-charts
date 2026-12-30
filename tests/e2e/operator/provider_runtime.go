@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gruntwork-io/terratest/modules/helm"
 	"github.com/gruntwork-io/terratest/modules/k8s"
 	"github.com/gruntwork-io/terratest/modules/retry"
 	"github.com/stretchr/testify/require"
@@ -23,40 +24,65 @@ type ProviderRuntime interface {
 	ConfigureNamespace(t *testing.T, kubectlOptions *k8s.KubectlOptions, namespace string)
 	HelmDeleteArgs(args []string) []string
 	CleanupNamespace(t *testing.T, kubectlOptions *k8s.KubectlOptions, namespace string)
+	InstallOperator(t *testing.T, kubectlOptions *k8s.KubectlOptions, cloudRegion string)
+	UninstallOperator(t *testing.T, helmOptions *helm.Options) error
+	// WatchesAllNamespaces is true if the installed operator can't be scoped.
+	WatchesAllNamespaces() bool
+	// RequirePodSecurity checks the identity of the CockroachDB pods.
+	RequirePodSecurity(t *testing.T, kubectlOptions *k8s.KubectlOptions)
 }
 
-type defaultProviderRuntime struct{}
+// DefaultProviderRuntime installs the charts unchanged. Providers embed it and
+// override what differs.
+type DefaultProviderRuntime struct{}
 
-func (defaultProviderRuntime) ChartCloudProvider(provider string) string {
+func (DefaultProviderRuntime) ChartCloudProvider(provider string) string {
 	return provider
 }
 
-func (defaultProviderRuntime) ClusterDomain(_ *Region, index int) string {
+func (DefaultProviderRuntime) ClusterDomain(_ *Region, index int) string {
 	if domain, ok := CustomDomains[index]; ok {
 		return domain
 	}
 	return defaultClusterDomain
 }
 
-func (defaultProviderRuntime) PatchHelmValues(values map[string]string) map[string]string {
+func (DefaultProviderRuntime) PatchHelmValues(values map[string]string) map[string]string {
 	return values
 }
 
-func (defaultProviderRuntime) ConfigureNamespace(_ *testing.T, _ *k8s.KubectlOptions, _ string) {
+func (DefaultProviderRuntime) ConfigureNamespace(_ *testing.T, _ *k8s.KubectlOptions, _ string) {
 }
 
-func (defaultProviderRuntime) HelmDeleteArgs(args []string) []string {
+func (DefaultProviderRuntime) HelmDeleteArgs(args []string) []string {
 	return args
 }
 
-func (defaultProviderRuntime) CleanupNamespace(_ *testing.T, _ *k8s.KubectlOptions, _ string) {
+func (DefaultProviderRuntime) CleanupNamespace(_ *testing.T, _ *k8s.KubectlOptions, _ string) {
+}
+
+func (DefaultProviderRuntime) InstallOperator(
+	t *testing.T, kubectlOptions *k8s.KubectlOptions, cloudRegion string,
+) {
+	InstallCockroachDBOperator(t, kubectlOptions, cloudRegion, nil)
+}
+
+func (DefaultProviderRuntime) UninstallOperator(t *testing.T, helmOptions *helm.Options) error {
+	return HelmDeleteWithRetryE(t, helmOptions, operatorReleaseName, true)
+}
+
+func (DefaultProviderRuntime) WatchesAllNamespaces() bool {
+	return false
+}
+
+func (DefaultProviderRuntime) RequirePodSecurity(_ *testing.T, _ *k8s.KubectlOptions) {
 }
 
 func (r *Region) runtime() ProviderRuntime {
 	if r.providerRuntime != nil {
 		return r.providerRuntime
 	}
-	return defaultProviderRuntime{}
+	return DefaultProviderRuntime{}
 }
 
 func (r *Region) chartCloudProvider() string {
